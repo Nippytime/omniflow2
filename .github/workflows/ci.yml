@@ -1,5 +1,6 @@
 name: OmniFlow CI
 on:
+  workflow_dispatch:
   push:
     branches: [main, dev, 'work/**']
   pull_request:
@@ -18,6 +19,9 @@ jobs:
           test -f omniflow/engine.py
           test -f omniflow/studio.py
           test -f omniflow/visual.py
+          test -f omniflow/desktop_ui.py
+          test -f omniflow/windows_target.py
+          test -f tests_omni/test_native_workflow.py
           test -f swordx/workflows.py
           test -d tests
           test -d tests_omni

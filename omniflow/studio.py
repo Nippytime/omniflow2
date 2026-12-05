@@ -58,7 +58,7 @@ class ZoneCaptureDialog(QDialog):
                                            'end': list(validate_point(initial['end'], self.viewport.size)), 'duration_ms': 700}
         self.canvas.mode = {'region': 0, 'point': 1, 'swipe': 2}[mode]
         layout.addWidget(self.canvas, 1)
-        self.status = QLabel('Right-click your selection to clear it. The emulator is never touched here.')
+        self.status = QLabel('Right-click your selection to clear it. No input is sent to the target here.')
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)

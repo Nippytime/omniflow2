@@ -176,7 +176,7 @@ class NativeStateDialog(QDialog):
             layout.addWidget(widget)
             row = QHBoxLayout()
             row.addWidget(button('Add', add))
-            row.addWidget(button('Remove selected', lambda n=name: self._remove(n)))
+            row.addWidget(button('Remove selected', lambda checked=False, n=name: self._remove(n)))
             layout.addLayout(row)
         controls = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         controls.accepted.connect(self.accept)
@@ -276,6 +276,7 @@ class NativeWorker(QThread):
                 self.decision.emit('Starting in 3 seconds — focus the target window. Hold F12 to stop.')
                 for _ in range(30):
                     if not allowed() or self.cancel.wait(.1):
+                        self.decision.emit('Stopped before input')
                         return
             previous = None
             while allowed():
@@ -286,6 +287,7 @@ class NativeWorker(QThread):
                 if getattr(runner, 'done', False):
                     break
                 self.cancel.wait(.02)
+            self.decision.emit('Stopped' if self.cancel.is_set() else 'Workflow chain completed')
         except Exception as exc:
             self.decision.emit(f'Stopped: {exc}')
         finally:
@@ -437,6 +439,13 @@ class DesktopWindow(QDialog):
                         *self.edit_controls, *self.run_buttons]:
             control.setEnabled(True)
         self.stop_button.setEnabled(False)
+
+    def reject(self):
+        # Escape must not destroy a still-running worker.
+        if self.worker is not None:
+            self.stop()
+        else:
+            super().reject()
 
     def closeEvent(self, event):
         if self.worker is not None:

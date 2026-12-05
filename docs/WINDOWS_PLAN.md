@@ -1,25 +1,35 @@
 # OmniFlow 2 — Windows-native roadmap
 
-Repository: Nippytime/omniflow2. Inherited baseline: e0a2f38 (existing visual Studio and chain scheduler). The fork's dev/main were 466 commits behind the working branch at kickoff. Issues are disabled (GitHub 410); use the draft PR and this plan as durable progress until enabled.
+Repository: Nippytime/omniflow2. Control issue [#2](https://github.com/Nippytime/omniflow2/issues/2), draft [PR #1](https://github.com/Nippytime/omniflow2/pull/1), branch `work/windows-automation`. The inherited working Studio and chain baseline is e0a2f38; the original main/dev remain untouched pending verified checks.
 
-## Product goal
+## Current implementation
 
-A standalone Windows automation application with no MuMu or ADB requirement. Select a particular window, record OCR/image/color/pixel conditions and actions, and run the existing state-first workflows and priority chains. Retain the original product's behavior and never modify its saved files.
+- Native window selector, HWND/PID/process lifetime/class identity, original client pixels and DPI-aware guarded Win32 mouse/key dispatch.
+- Explicit native workflow viewport; shared detector and workflow storage preserve the old Android canvas behavior. Native layouts are not squeezed into portrait. Resize fails closed until the recorded client size is restored.
+- Shared state-first runtime and priority chains; fixed/matched clicks, left/right/middle buttons, double-clicks, keys, waits and completion counts. Repeated clicks or keys check a fresh recognition frame, support interval/count/timeout and stop issuing input on condition loss or WAIT priority.
+- Initial Windows dashboard and screenshot-based state recorder reuse the existing zone and OCR/color/pixel condition editors. New workflows and chains live in `%LOCALAPPDATA%/OmniFlow2`, separate from OmniFlow. Chain editor supports Dynamic/Timed/Run-count stages. Single-workflow dry run defaults to no input.
+- Dedicated setup and launcher, with a separate virtual environment. This is a first native authoring/runtime implementation, not a production-certified replacement for every Studio feature.
 
-## Milestones
+## Launch and first workflow
 
-1. **Native target and repeat primitive — initial implementation.** Enumerate visible windows, bind HWND/PID/process lifetime/class, capture native client pixels using Pillow HWND capture, dispatch foreground click/key via Win32 SendInput. Repeated action uses a newly captured frame per dispatch; condition loss, cancellation, stale capture, timeout, count limit, or missing target stops it. Read-only CLI for capture validation. Unit tests for repeat decisions; actual Win32 behavior not verified.
-2. **Geometry and shared recognition.** Replace implicit 540×960 portrait assumptions with explicit workflow viewport/version and per-target native geometry. Preserve the original image/OCR matching engine, not a second parallel engine. Keep legacy manifests compatible; prevent implicit cross-platform imports. Record arbitrary aspect ratio client screenshots, moving anchors, OCR zones, color and negative predicates.
-3. **Desktop action integration.** Integrate repeat primitive into the existing action-chain editor and runner, including fixed/matched click, keyboard repeats, shortcuts, Unicode text, scroll, drag, hold, button selection, count/time/while/until limits, per-action interval, and explicit timeout/failure transitions. Stop matching immediately on condition change; no input queued from previous matches. Add global emergency stop and foreground ownership; release held inputs on every exit.
-4. **Windows dashboard and Studio.** Native window selector (title/process/class/handle), capture/preview, region and point editing, dry-run and match diagnostics, repeat controls and easy presets. Use isolated %LOCALAPPDATA%/OmniFlow2. Remove emulator-specific UI/dependencies from desktop launch, preserve original installation. Save window selectors rather than assuming handles persist. Retain priority chains Dynamic/Timed/Run count, schedules and session metrics.
-5. **Compatibility and performance.** Evaluate Windows Graphics Capture for sustained low-latency preview, UI Automation for supported controls, background input only where supported and explicitly chosen. Do not silently activate windows, bypass capture protections or claim all apps support background actions. Test real standard apps, browser, custom-rendered windows, multi-monitor mixed DPI, resize, occlusion, focus changes, protected/elevated targets, and emergency stop. Measure capture FPS, input rate and stop latency. Existing regression gates remain mandatory.
+1. On Windows, check out `work/windows-automation`.
+2. Run `setup-windows.bat` (64-bit Python 3.12 or 3.13).
+3. Open `start-windows.bat`. No MuMu or ADB is needed.
+4. Open a target application, select its visible window and create a workflow.
+5. Record a state; draw a distinctive reference image or add visual conditions. For moving targets, enable search and optionally draw a bounded search region. Add one or more actions, including repeated clicks or keys.
+6. Save additional states as needed. Start a dry run first and verify recognition decisions. For real input explicitly enable it, start the workflow and focus its target within three seconds.
+7. Hold F12 or use STOP to request cancellation. Real input is foreground-only and may stop when focus or the window geometry changes. Do not use the tool for unattended real input until hardware safety testing succeeds.
 
-## Initial smoke test
+Read-only native capture diagnostics remain available through `python tools/windows_capture.py` and its `--hwnd` option.
 
-On Windows from the repository root:
+## Remaining implementation and verification
 
-    python -m pip install -r requirements-desktop.txt
-    python tools/windows_capture.py
-    python tools/windows_capture.py --hwnd 0x123456 --output capture.png
+- Existing-state editing and reordering parity, full action editor parity, live screenshot preview, matching evidence and performance telemetry.
+- Shortcuts, text entry, scroll, drag, hold, explicit until rules, pause/resume, robust target reconnection and process/window relaunch, persisted target selection, schedules, backup/restore and profiles.
+- Evaluate native Windows Graphics Capture and UI Automation where appropriate. Background input support is application-specific; no bypass of protected content, integrity boundaries or foreground checks.
+- Validate actual Windows capture/dispatch, DPI/multi-monitor behavior, minimized/occluded windows, emergency cancellation latency, sustained capture FPS and end-to-end workflows/chains.
+- Exact-head GitHub Actions checks, full Qt suites, packaging and real-app acceptance. Existing regression gates remain mandatory. No merge on missing checks.
 
-Replace the example HWND with a listed value. The tool captures only; it never sends input. Inspect image size/content and compare with the actual client. The native adapter and RepeatAction are not wired to Studio yet. Initial capture may be unavailable for minimized, protected or custom-rendered windows; HWND capture is not a guaranteed high-FPS compositor stream. Physical foreground input is subject to Windows focus races and integrity restrictions. No background automation or actual desktop workflow execution is claimed at this checkpoint.
+## Validation state
+
+The retrieved local engine/chain/repeat/target regression subset passed 101 tests with one Windows-only test skipped before this GUI increment. Local environment has no PySide6 or native Windows session; the GUI requires offscreen Qt and real-Windows verification. GitHub Issues are enabled; Actions still had no registered workflows or runs at the last inspection. The available connectors cannot enable repository-level Actions settings. No CI success or hardware acceptance is claimed.

@@ -1,3 +1,7 @@
+## OmniFlow 2 — native Windows (development)
+
+The native Windows dashboard is available on the `work/windows-automation` branch. Run `setup-windows.bat`, then `start-windows.bat`. It uses window-relative screenshots and shared visual workflows, not MuMu or ADB. The native implementation has not yet completed real Windows acceptance; start with dry-run recognition and see [the Windows roadmap and limitations](docs/WINDOWS_PLAN.md).
+
 # OmniFlow 0.2.1
 
 **Universal MuMu Player visual automation — Windows x64, Python + PySide6.**
