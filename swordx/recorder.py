@@ -340,8 +340,13 @@ class RecorderDialog(QDialog):
             self.capture_button.setText('Capture / replace application screen')
             self.canvas.setMinimumSize(420, 300)
             self.resize(1390, 870)
-            for index in (1, 2, 4, 5):
-                self.buttons[index].setText(('Click' if index % 3 == 1 else 'Drag') + f' {index // 3 + 1}')
+            for index in (1, 4):
+                self.buttons[index].setText(f'Click {index // 3 + 1}')
+            # Do not advertise native drag until its guarded runtime exists.
+            for index in (2, 5):
+                self.buttons[index].hide()
+            for field in self.duration_inputs:
+                field.setEnabled(False)
 
     @property
     def viewport(self):
@@ -703,7 +708,7 @@ class RecorderDialog(QDialog):
                 create_workflow(name, self.base, viewport=Viewport('windows', (frame.shape[1], frame.shape[0])))
             else:
                 create_workflow(name, self.base)
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             QMessageBox.warning(self, 'Workflow', str(exc))
             return
         self._dirty = False

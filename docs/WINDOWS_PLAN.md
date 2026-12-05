@@ -33,3 +33,7 @@ Read-only native capture diagnostics remain available through `python tools/wind
 ## Validation state
 
 The retrieved local engine/chain/repeat/target regression subset passed 101 tests with one Windows-only test skipped before this GUI increment. Local environment has no PySide6 or native Windows session; the GUI requires offscreen Qt and real-Windows verification. GitHub Issues are enabled; Actions still had no registered workflows or runs at the last inspection. The available connectors cannot enable repository-level Actions settings. No CI success or hardware acceptance is claimed.
+
+## Shared original interface
+
+The Windows launcher now uses the original charcoal/gold stylesheet and the original OmniStudio editor with a native capture provider. The Dashboard has an application selector, workflow/chain controls, single foreground session, captured-frame preview, activity history, pause/resume and run metrics. The Workflow Library opens the original Studio for recording, editing, recognition tests, undo/redo and state order. Native click, moving-image click, key repeat and limits are edited inside THEN actions. Scheduling, backup parity, drag/hold/shortcut/scroll and native capture performance remain open. Only one active physical-input session is supported. The preview displays actual detector frames, not an independently verified high-FPS stream. Native Windows and Qt acceptance remains required.

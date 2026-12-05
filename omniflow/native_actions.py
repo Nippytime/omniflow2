@@ -30,7 +30,7 @@ class NativeActionDialog(QDialog):
                             ('Backspace', 8), ('Left', 37), ('Up', 38), ('Right', 39),
                             ('Down', 40), *[(chr(i), i) for i in range(65, 91)],
                             *[(chr(i), i) for i in range(48, 58)],
-                            *[(f'F{i}', 111+i) for i in range(1, 13)]]:
+                            *[(f'F{i}', 111+i) for i in range(1, 12)]]:
             self.key.addItem(title, code)
         form.addRow('Key', self.key)
         self.wait = QSpinBox()
