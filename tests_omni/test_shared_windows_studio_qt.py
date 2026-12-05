@@ -132,3 +132,21 @@ def test_live_preview_is_separate_and_capture_maps_resized_client(app, tmp_path,
         monkeypatch.setattr(QtWidgets.QMessageBox, 'question',
                             lambda *args, **kwargs: QtWidgets.QMessageBox.Yes)
         studio.close()
+
+
+
+def test_new_workflow_does_not_capture_covered_application(app, tmp_path, monkeypatch):
+    def covered():
+        pytest.fail('Workflow creation should read geometry, not screen pixels')
+
+    studio = OmniStudio('', '', base=tmp_path, native_capture=covered,
+                        native_size=lambda: (1600, 900))
+    try:
+        monkeypatch.setattr(QtWidgets.QInputDialog, 'getText',
+                            lambda *args, **kwargs: ('Covered app', True))
+        studio._new_workflow()
+        assert studio.viewport == Viewport('windows', (1600, 900))
+        assert studio.capture_button.isEnabled()
+        assert studio.delayed_button.isEnabled()
+    finally:
+        studio.close()

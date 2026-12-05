@@ -12,7 +12,7 @@ from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QGridLayout,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QFrame,
-    QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+    QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .adb import ADB, ADBError
@@ -318,10 +318,11 @@ class CaptureCanvas(QWidget):
 
 class RecorderDialog(QDialog):
     def __init__(self, serial: str, selected_workflow: str = '', parent=None, base=None,
-                 *, native_capture=None):
+                 *, native_capture=None, native_size=None):
         super().__init__(parent)
         self.base = base
         self.native_capture = native_capture
+        self.native_size = native_size
         self.serial = serial
         self.selected_workflow = selected_workflow
         self.editing_key: str | None = None
@@ -379,6 +380,7 @@ class RecorderDialog(QDialog):
             self.live_preview = QLabel('Waiting for a visible application')
             self.live_preview.setAlignment(Qt.AlignCenter)
             self.live_preview.setMinimumSize(420, 300)
+            self.live_preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
             self.live_preview.hide()
             canvas_column.addWidget(self.live_preview, 1)
             self.live_status = QLabel('Keep the application visible. Use delayed capture if Studio covers it.')
@@ -731,8 +733,12 @@ class RecorderDialog(QDialog):
             return
         try:
             if self.native_capture is not None:
-                frame = self.native_capture()
-                create_workflow(name, self.base, viewport=Viewport('windows', (frame.shape[1], frame.shape[0])))
+                if self.native_size is not None:
+                    size = self.native_size()
+                else:
+                    frame = self.native_capture()
+                    size = (frame.shape[1], frame.shape[0])
+                create_workflow(name, self.base, viewport=Viewport('windows', size))
             else:
                 create_workflow(name, self.base)
         except (ValueError, OSError, RuntimeError) as exc:

@@ -699,8 +699,10 @@ class ActionMapDialog(QDialog):
 
 
 class OmniStudio(RecorderDialog):
-    def __init__(self, serial='', selected_workflow='', parent=None, base=None, *, native_capture=None):
-        super().__init__(serial, selected_workflow, parent, base=base, native_capture=native_capture)
+    def __init__(self, serial='', selected_workflow='', parent=None, base=None,
+                 *, native_capture=None, native_size=None):
+        super().__init__(serial, selected_workflow, parent, base=base,
+                         native_capture=native_capture, native_size=native_size)
         self.setWindowTitle('OmniFlow 2 · Visual Workflow Studio' if native_capture is not None
                             else 'OmniFlow · Visual Workflow Studio')
         self.import_screenshot_button = QPushButton('Load screenshot from file…')

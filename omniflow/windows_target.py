@@ -153,6 +153,12 @@ class WindowsTarget:
         except (OSError, self.psutil.Error, gui.error) as exc:
             raise TargetUnavailable('Window geometry unavailable') from exc
 
+    def client_size(self) -> tuple[int, int]:
+        """Read physical geometry without requiring an unobstructed image."""
+        with _physical_pixels():
+            left, top, right, bottom = self._rect()
+            return right - left, bottom - top
+
     def _require_visible_client(self, rect, user):
         """Reject obscured/offscreen captures instead of recording another app."""
         vx, vy, vw, vh = (user.GetSystemMetrics(i) for i in (76, 77, 78, 79))
@@ -177,6 +183,8 @@ class WindowsTarget:
                     raise TargetUnavailable(
                         'Target is covered by another window; bring it forward '
                         'or arrange Studio beside it')
+        except TargetUnavailable:
+            raise
         except (OSError, gui.error) as exc:
             raise TargetUnavailable('Could not verify visible target area') from exc
         raise TargetUnavailable('Window stacking changed; capture again')

@@ -398,7 +398,10 @@ class DesktopWindow(QDialog):
 
     def new_workflow(self):
         try:
-            _, viewport = self.capture()
+            info = self.windows.currentData()
+            if info is None:
+                raise ValueError('Select a target application first')
+            viewport = Viewport('windows', WindowsTarget(info).client_size())
             name, accepted = QInputDialog.getText(self, 'New workflow', 'Workflow name')
             if accepted:
                 create_workflow(name, self.root, viewport=viewport)
@@ -415,7 +418,8 @@ class DesktopWindow(QDialog):
                 raise ValueError('Select a target application first')
             target = WindowsTarget(info)
             dialog = OmniStudio('', self.workflows.currentText(), self, base=self.root,
-                                native_capture=lambda: target.capture().pixels)
+                                native_capture=lambda: target.capture().pixels,
+                                native_size=target.client_size)
             dialog.exec()
             selected = dialog.selected_workflow
             self.refresh_workflows()

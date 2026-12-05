@@ -47,6 +47,13 @@ class NativeTargetTests(unittest.TestCase):
         self.send = send.start()
         self.addCleanup(send.stop)
 
+    def test_client_size_does_not_require_visible_capture(self):
+        self.gui.GetWindow.return_value = 18
+        self.gui.GetWindowRect.return_value = (15, 25, 60, 50)
+        with patch('PIL.ImageGrab.grab') as grab:
+            self.assertEqual(self.target.client_size(), (100, 60))
+            grab.assert_not_called()
+
     def test_capture_uses_fresh_desktop_client_pixels_not_hwnd_render(self):
         from PIL import Image
         first = np.zeros((60, 100, 3), np.uint8)
