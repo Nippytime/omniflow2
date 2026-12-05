@@ -74,6 +74,10 @@ class CaptureCanvas(QWidget):
         self.down: QPoint | None = None
         self.hover: QPoint | None = None
 
+    @property
+    def frame_size(self) -> tuple[int, int]:
+        return SIZE if self.frame is None else (self.frame.shape[1], self.frame.shape[0])
+
     def _set_gesture(self, index: int, gesture: dict | None):
         self.gestures[index] = gesture
         self.taps[index] = (tuple(gesture['point']) if gesture and gesture['kind'] == 'tap'
@@ -88,7 +92,7 @@ class CaptureCanvas(QWidget):
         self.frame = frame.copy()
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         self.picture = QPixmap.fromImage(QImage(
-            rgb.data, SIZE[0], SIZE[1], rgb.strides[0], QImage.Format_RGB888).copy())
+            rgb.data, self.frame_size[0], self.frame_size[1], rgb.strides[0], QImage.Format_RGB888).copy())
         self.boxes = ([*boxes, None, None][:2] if boxes is not None else [None, None])
         if gestures is None:
             gestures = [{'kind': 'tap', 'point': list(tap)} if tap is not None else None
@@ -126,11 +130,11 @@ class CaptureCanvas(QWidget):
             self._set_gesture(index, {**item, 'duration_ms': duration_ms})
 
     def _rect(self) -> QRect:
-        width = min(self.width(), round(self.height() * SIZE[0] / SIZE[1]))
-        height = round(width * SIZE[1] / SIZE[0])
+        width = min(self.width(), round(self.height() * self.frame_size[0] / self.frame_size[1]))
+        height = round(width * self.frame_size[1] / self.frame_size[0])
         if height > self.height():
             height = self.height()
-            width = round(height * SIZE[0] / SIZE[1])
+            width = round(height * self.frame_size[0] / self.frame_size[1])
         return QRect((self.width()-width)//2, (self.height()-height)//2, width, height)
 
     def _point(self, event) -> QPoint | None:
@@ -138,13 +142,13 @@ class CaptureCanvas(QWidget):
         pos = event.position().toPoint()
         if not rect.contains(pos):
             return None
-        return QPoint(min(SIZE[0]-1, max(0, round((pos.x()-rect.x()) * SIZE[0] / rect.width()))),
-                      min(SIZE[1]-1, max(0, round((pos.y()-rect.y()) * SIZE[1] / rect.height()))))
+        return QPoint(min(self.frame_size[0]-1, max(0, round((pos.x()-rect.x()) * self.frame_size[0] / rect.width()))),
+                      min(self.frame_size[1]-1, max(0, round((pos.y()-rect.y()) * self.frame_size[1] / rect.height()))))
 
     def _screen_point(self, x: int, y: int) -> QPoint:
         rect = self._rect()
-        return QPoint(rect.x() + round(x * rect.width() / SIZE[0]),
-                      rect.y() + round(y * rect.height() / SIZE[1]))
+        return QPoint(rect.x() + round(x * rect.width() / self.frame_size[0]),
+                      rect.y() + round(y * rect.height() / self.frame_size[1]))
 
     def _screen_rect(self, box: tuple[int, int, int, int]) -> QRect:
         x1, y1, x2, y2 = box
@@ -217,7 +221,7 @@ class CaptureCanvas(QWidget):
             if not isinstance(bounds, (tuple, list)) or len(bounds) != 4:
                 continue
             x1, y1, x2, y2 = bounds
-            if not (0 <= x1 < x2 <= SIZE[0] and 0 <= y1 < y2 <= SIZE[1]):
+            if not (0 <= x1 < x2 <= self.frame_size[0] and 0 <= y1 < y2 <= self.frame_size[1]):
                 continue
             color = QColor('#e7817b' if rule.get('negate') else
                            '#7bd6e6' if rule.get('type') == 'ocr' else '#eac674')

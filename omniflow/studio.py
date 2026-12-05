@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from swordx.recorder import CaptureCanvas, RecorderDialog
+from swordx.detection import Viewport
 from .devices import android_text_argument
 from .visual import (action_summary, condition_summary, load_screenshot_file,
                      require_frame, sample_average, sample_color,
@@ -29,7 +30,7 @@ from .visual import (action_summary, condition_summary, load_screenshot_file,
 class ZoneCaptureDialog(QDialog):
     """One visual zone/touch picker for OCR, colors, taps and swipes."""
 
-    def __init__(self, frame: np.ndarray, mode: str, *, initial=None, parent=None):
+    def __init__(self, frame: np.ndarray, mode: str, *, initial=None, parent=None, viewport=Viewport()):
         super().__init__(parent)
         if mode not in ('region', 'point', 'swipe'):
             raise ValueError('Unsupported visual selection mode')
@@ -37,7 +38,8 @@ class ZoneCaptureDialog(QDialog):
                              'point': 'Select a location',
                              'swipe': 'Record swipe path'}[mode])
         self.mode = mode
-        self.resize(570, 780)
+        self.viewport = viewport
+        self.resize(900, 620) if viewport.kind == 'windows' else self.resize(570, 780)
         layout = QVBoxLayout(self)
         label = QLabel({'region': 'Drag a box around only the distinctive UI or text to recognize.',
                         'point': 'Click the button, pixel, or exact target on the screenshot.',
@@ -45,15 +47,15 @@ class ZoneCaptureDialog(QDialog):
         label.setWordWrap(True)
         layout.addWidget(label)
         self.canvas = CaptureCanvas()
-        self.canvas.load(require_frame(frame))
+        self.canvas.load(require_frame(frame, viewport=viewport))
         if initial is not None:
             if mode == 'region':
-                self.canvas.boxes[0] = validate_zone(initial)
+                self.canvas.boxes[0] = validate_zone(initial, self.viewport.size)
             elif mode == 'point':
-                self.canvas.gestures[0] = {'kind': 'tap', 'point': list(validate_point(initial))}
+                self.canvas.gestures[0] = {'kind': 'tap', 'point': list(validate_point(initial, self.viewport.size))}
             else:
-                self.canvas.gestures[0] = {'kind': 'drag', 'start': list(validate_point(initial['start'])),
-                                           'end': list(validate_point(initial['end'])), 'duration_ms': 700}
+                self.canvas.gestures[0] = {'kind': 'drag', 'start': list(validate_point(initial['start'], self.viewport.size)),
+                                           'end': list(validate_point(initial['end'], self.viewport.size)), 'duration_ms': 700}
         self.canvas.mode = {'region': 0, 'point': 1, 'swipe': 2}[mode]
         layout.addWidget(self.canvas, 1)
         self.status = QLabel('Right-click your selection to clear it. The emulator is never touched here.')
@@ -68,14 +70,14 @@ class ZoneCaptureDialog(QDialog):
         if self.mode == 'region':
             if self.canvas.boxes[0] is None:
                 raise ValueError('Draw a rectangle on the screenshot first')
-            return list(validate_zone(self.canvas.boxes[0]))
+            return list(validate_zone(self.canvas.boxes[0], self.viewport.size))
         gesture = self.canvas.gestures[0]
         if not gesture:
             raise ValueError('Select a location or draw a swipe on the screenshot first')
         if self.mode == 'point':
-            return list(validate_point(gesture['point']))
-        return {'start': list(validate_point(gesture['start'])),
-                'end': list(validate_point(gesture['end']))}
+            return list(validate_point(gesture['point'], self.viewport.size))
+        return {'start': list(validate_point(gesture['start'], self.viewport.size)),
+                'end': list(validate_point(gesture['end'], self.viewport.size))}
 
     def accept(self):
         try:
@@ -328,11 +330,12 @@ class ActionEditor(QDialog):
 class RuleEditor(QDialog):
     """Visual OCR, color and pixel rules; all positions sampled from the screen."""
 
-    def __init__(self, region=None, initial=None, parent=None, frame=None):
+    def __init__(self, region=None, initial=None, parent=None, frame=None, *, viewport=Viewport()):
         super().__init__(parent)
         self.setWindowTitle('Add visual condition')
         self.setMinimumWidth(440)
-        self.frame = require_frame(frame) if frame is not None else None
+        self.viewport = viewport
+        self.frame = require_frame(frame, viewport=viewport) if frame is not None else None
         initial = initial or {}
         self.bounds = list(initial.get('rect', region or [])) or None
         self.point = list(initial['point']) if initial.get('point') else None
@@ -407,7 +410,7 @@ class RuleEditor(QDialog):
             if 'pixel' in (kind, self._selected_kind):
                 self.bounds = None
                 self.point = None
-            self.bgr = (sample_average(self.frame, self.bounds)
+            self.bgr = (sample_average(self.frame, self.bounds, viewport=self.viewport)
                         if kind == 'color' and self.frame is not None
                         and self.bounds is not None else None)
             self._selected_kind = kind
@@ -432,19 +435,19 @@ class RuleEditor(QDialog):
         kind = self.kind.currentData()
         mode = 'point' if kind == 'pixel' else 'region'
         initial = self.point if mode == 'point' else self.bounds
-        dialog = ZoneCaptureDialog(self.frame, mode, initial=initial, parent=self)
+        dialog = ZoneCaptureDialog(self.frame, mode, initial=initial, parent=self, viewport=self.viewport)
         if dialog.exec() != QDialog.Accepted:
             return
         value = dialog.result_selection()
         if kind == 'pixel':
             self.point = value
             self.bounds = [max(0,value[0]-3), max(0,value[1]-3),
-                           min(540,value[0]+4), min(960,value[1]+4)]
-            self.bgr = sample_color(self.frame, self.point)
+                           min(self.viewport.size[0],value[0]+4), min(self.viewport.size[1],value[1]+4)]
+            self.bgr = sample_color(self.frame, self.point, viewport=self.viewport)
         else:
             self.bounds = value
             if kind == 'color':
-                self.bgr = sample_average(self.frame, self.bounds)
+                self.bgr = sample_average(self.frame, self.bounds, viewport=self.viewport)
         self._visibility()
 
     def _read_ocr(self):
@@ -452,7 +455,7 @@ class RuleEditor(QDialog):
             QMessageBox.information(self, 'Choose a zone', 'Draw a text region on the screenshot first.')
             return
         from .engine import OCREngine, WorkflowError
-        x1,y1,x2,y2 = validate_zone(self.bounds)
+        x1,y1,x2,y2 = validate_zone(self.bounds, self.viewport.size)
         try:
             recognized = OCREngine.read(self.frame[y1:y2,x1:x2])
         except WorkflowError as exc:
@@ -466,7 +469,7 @@ class RuleEditor(QDialog):
     def result_rule(self):
         if self.bounds is None:
             raise ValueError('Draw the detection zone on a screenshot first')
-        bounds = list(validate_zone(self.bounds))
+        bounds = list(validate_zone(self.bounds, self.viewport.size))
         kind = self.kind.currentData()
         out = {'type': kind, 'rect': bounds, 'negate': self.negate.isChecked()}
         if kind == 'ocr':
@@ -483,11 +486,11 @@ class RuleEditor(QDialog):
             if kind == 'pixel':
                 if self.point is None:
                     raise ValueError('Choose a pixel on the screenshot')
-                out['point'] = list(validate_point(self.point))
+                out['point'] = list(validate_point(self.point, self.viewport.size))
             if self.bgr is None:
                 if self.frame is None:
                     raise ValueError('Capture a screenshot to sample its color')
-                self.bgr = sample_color(self.frame, self.point) if kind == 'pixel' else sample_average(self.frame, bounds)
+                self.bgr = sample_color(self.frame, self.point, viewport=self.viewport) if kind == 'pixel' else sample_average(self.frame, bounds, viewport=self.viewport)
             out.update(bgr=self.bgr, tolerance=self.tolerance.value())
         return out
 

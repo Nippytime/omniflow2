@@ -11,7 +11,7 @@ from typing import Sequence
 import cv2
 import numpy as np
 
-from swordx.detection import SIZE, normalize
+from swordx.detection import SIZE, Viewport, normalize
 
 
 MAX_SAVED_IMAGE_BYTES = 32 * 1024 * 1024
@@ -45,45 +45,47 @@ def load_screenshot_file(path: Path) -> np.ndarray:
     return normalize(frame)
 
 
-def require_frame(frame: np.ndarray) -> np.ndarray:
+def require_frame(frame: np.ndarray, *, viewport=Viewport()) -> np.ndarray:
     if (not isinstance(frame, np.ndarray) or frame.ndim != 3 or
             frame.shape[2] != 3 or frame.dtype != np.uint8 or not frame.size):
         raise ValueError('Capture a nonempty 8-bit color game screenshot before selecting a zone')
-    return normalize(frame)
+    return viewport.require_native(frame) if viewport.kind == 'windows' else normalize(frame)
 
 
-def validate_zone(rect: Sequence[int]) -> tuple[int, int, int, int]:
+def validate_zone(rect: Sequence[int], size=SIZE) -> tuple[int, int, int, int]:
     if len(rect) != 4 or any(type(v) is not int for v in rect):
         raise ValueError('Draw a rectangular area directly on the game screen')
     x1, y1, x2, y2 = rect
-    if not (0 <= x1 < x2 <= SIZE[0] and 0 <= y1 < y2 <= SIZE[1]):
+    if not (0 <= x1 < x2 <= size[0] and 0 <= y1 < y2 <= size[1]):
         raise ValueError('Selected zone is outside the game screen')
     if x2 - x1 < 3 or y2 - y1 < 3:
         raise ValueError('Draw a slightly larger zone around the feature to detect')
     return x1, y1, x2, y2
 
 
-def validate_point(point: Sequence[int]) -> tuple[int, int]:
+def validate_point(point: Sequence[int], size=SIZE) -> tuple[int, int]:
     if len(point) != 2 or any(type(v) is not int for v in point):
         raise ValueError('Select a location by clicking on the game screen')
     x, y = point
-    if not (0 <= x < SIZE[0] and 0 <= y < SIZE[1]):
+    if not (0 <= x < size[0] and 0 <= y < size[1]):
         raise ValueError('Selected location is outside the game screen')
     return x, y
 
 
-def sample_color(frame: np.ndarray, point: Sequence[int], radius: int = 2) -> list[int]:
+def sample_color(frame: np.ndarray, point: Sequence[int], radius: int = 2, *, viewport=Viewport()) -> list[int]:
     """Median across a few pixels resists compression artifacts and aliasing."""
-    image = require_frame(frame)
-    x, y = validate_point(point)
-    bounds = image[max(0, y - radius):min(SIZE[1], y + radius + 1),
-                   max(0, x - radius):min(SIZE[0], x + radius + 1)]
+    image = require_frame(frame, viewport=viewport)
+    size = viewport.size
+    x, y = validate_point(point, size)
+    bounds = image[max(0, y - radius):min(size[1], y + radius + 1),
+                   max(0, x - radius):min(size[0], x + radius + 1)]
     return [int(v) for v in np.median(bounds.reshape(-1, 3), axis=0)]
 
 
-def sample_average(frame: np.ndarray, rect: Sequence[int]) -> list[int]:
-    image = require_frame(frame)
-    x1, y1, x2, y2 = validate_zone(rect)
+def sample_average(frame: np.ndarray, rect: Sequence[int], *, viewport=Viewport()) -> list[int]:
+    image = require_frame(frame, viewport=viewport)
+    size = viewport.size
+    x1, y1, x2, y2 = validate_zone(rect, size)
     return [int(round(v)) for v in image[y1:y2, x1:x2].mean(axis=(0, 1))]
 
 
