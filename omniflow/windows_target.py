@@ -199,3 +199,46 @@ class WindowsTarget:
             if self._rect(foreground=True) != rect:
                 raise TargetUnavailable('Target changed before input')
             _send(user, events)
+
+
+
+class WindowsDevice:
+    """Bridge the native target into the existing workflow runner.
+
+    No Android operations are implemented. A failed or stale capture cannot
+    authorize input, and the target itself rechecks window identity and focus.
+    """
+    target_kind = 'windows'
+
+    def __init__(self, target, *, max_age_seconds: float = .5):
+        if not 0 < max_age_seconds <= 2:
+            raise ValueError('Invalid native capture freshness limit')
+        self.target = target
+        self.max_age = max_age_seconds
+        self.frame = None
+
+    def screenshot(self) -> np.ndarray:
+        from swordx.adb import ADBError
+        self.frame = None
+        try:
+            self.frame = self.target.capture()
+        except TargetUnavailable as exc:
+            raise ADBError(str(exc)) from exc
+        return self.frame.pixels
+
+    def _dispatch(self, action: InputAction) -> None:
+        from swordx.adb import ADBError
+        frame = self.frame
+        if frame is None or not 0 <= time.monotonic() - frame.captured_at <= self.max_age:
+            raise ADBError('Native input requires a fresh window capture')
+        try:
+            self.target.dispatch(frame, action)
+        except TargetUnavailable as exc:
+            self.frame = None
+            raise ADBError(str(exc)) from exc
+
+    def tap(self, x: int, y: int, *, button: str = 'left') -> None:
+        self._dispatch(InputAction('click', (x, y), button=button))
+
+    def keyevent(self, code: int) -> None:
+        self._dispatch(InputAction('key', key=code))

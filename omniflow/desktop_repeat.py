@@ -49,6 +49,48 @@ class WindowTarget(Protocol):
     def dispatch(self, frame: WindowFrame, action: InputAction) -> None: ...
 
 
+def repeat_parameters(value: dict) -> tuple[float, int, float]:
+    """Return validated interval seconds, count limit and time limit."""
+    if not isinstance(value, dict) or set(value) - {
+            'interval_ms', 'max_actions', 'timeout_seconds'}:
+        raise ValueError('Invalid repeat settings')
+    interval = value.get('interval_ms', 50)
+    count = value.get('max_actions', 0)
+    timeout = value.get('timeout_seconds', 0)
+    if type(interval) is not int or not 10 <= interval <= 60000:
+        raise ValueError('Interval must be 10–60000 milliseconds')
+    if type(count) is not int or not 0 <= count <= 100000:
+        raise ValueError('Action count must be 0–100000')
+    if type(timeout) not in (int, float) or not isfinite(timeout) or not 0 <= timeout <= 86400:
+        raise ValueError('Repeat timeout must be 0–86400 seconds')
+    return interval / 1000, count, float(timeout)
+
+
+@dataclass
+class RepeatBudget:
+    interval: float
+    limit: int
+    timeout: float
+    started: float
+    next_at: float
+    count: int = 0
+
+    @classmethod
+    def start(cls, settings: dict, now: float):
+        return cls(*repeat_parameters(settings), now, now)
+
+    def finished(self, now: float) -> str | None:
+        if self.limit and self.count >= self.limit:
+            return 'action limit'
+        if self.timeout and now - self.started >= self.timeout:
+            return 'timeout'
+        return None
+
+    def record(self, now: float):
+        self.count += 1
+        self.next_at = now + self.interval
+
+
 class RepeatAction:
     """Non-blocking repeated action, stopped on the first failed observation.
 
@@ -61,16 +103,15 @@ class RepeatAction:
                  *, interval_ms: int = 50, max_actions: int = 0,
                  timeout_seconds: float = 0, max_age_seconds: float = .5,
                  allowed: Callable[[], bool] = lambda: True, clock=monotonic):
-        if type(interval_ms) is not int or not 10 <= interval_ms <= 60000:
-            raise ValueError('Interval must be 10–60000 milliseconds')
-        if type(max_actions) is not int or max_actions < 0:
-            raise ValueError('Action count must be a nonnegative integer')
-        if (not isfinite(timeout_seconds) or timeout_seconds < 0
-                or not isfinite(max_age_seconds) or not 0 < max_age_seconds <= 2):
-            raise ValueError('Invalid repeat duration or capture freshness limit')
+        interval, count, timeout = repeat_parameters({
+            'interval_ms': interval_ms, 'max_actions': max_actions,
+            'timeout_seconds': timeout_seconds})
+        if (type(max_age_seconds) not in (int, float) or
+                not isfinite(max_age_seconds) or not 0 < max_age_seconds <= 2):
+            raise ValueError('Invalid capture freshness limit')
         self.target, self.decide = target, decide
-        self.interval = interval_ms / 1000
-        self.max_actions, self.timeout, self.max_age = max_actions, timeout_seconds, max_age_seconds
+        self.interval = interval
+        self.max_actions, self.timeout, self.max_age = count, timeout, max_age_seconds
         self.allowed, self.clock = allowed, clock
         self.started = self.next_at = clock()
         self.count = 0

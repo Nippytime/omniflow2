@@ -21,6 +21,7 @@ from swordx.adb import ADBError
 from .devices import MAX_CAPTURE_AGE_SECONDS, android_text_argument
 from swordx.detection import SIZE, ScreenDetector, Viewport, capture_crop_top, normalize
 from .visual import MAX_SAVED_IMAGE_BYTES
+from .desktop_repeat import RepeatBudget, repeat_parameters
 
 
 class WorkflowError(ValueError):
@@ -633,10 +634,20 @@ def validate_action(action: dict, viewport=Viewport()) -> str:
             'tap', 'tap_match', 'double_tap', 'key', 'wait', 'count_run'):
         raise WorkflowError(f'Action {kind!r} is not supported by the Windows backend yet')
     try:
+        desktop = viewport.kind == 'windows'
+        click_kinds = ('tap', 'tap_match', 'double_tap')
+        if 'repeat' in action:
+            if not desktop or kind not in ('tap', 'tap_match', 'key'):
+                raise WorkflowError('Repeat is available only on native click or key actions')
+            repeat_parameters(action['repeat'])
+        if 'button' in action and (not desktop or kind not in click_kinds or
+                                   action['button'] not in ('left', 'right', 'middle')):
+            raise WorkflowError('Invalid native mouse button')
         if kind == 'tap_match':
             # Center is supplied by a freshly recognized template, never a
             # stored/stale coordinate or OCR text.
-            if set(action) != {'kind'}:
+            allowed = {'kind', 'repeat', 'button'} if desktop else {'kind'}
+            if set(action) - allowed:
                 raise WorkflowError('Tap matched image does not accept fixed coordinates')
         elif kind in ('tap', 'double_tap'):
             _target(action['point'], size)
@@ -647,7 +658,7 @@ def validate_action(action: dict, viewport=Viewport()) -> str:
             if type(duration) is not int or not 50 <= duration <= 10000:
                 raise WorkflowError('Gesture duration must be a whole number from 50–10000 ms')
         elif kind == 'key':
-            code = action.get('code', 4)
+            code = action.get('code') if desktop else action.get('code', 4)
             minimum, maximum = (1, 254) if viewport.kind == 'windows' else (0, 300)
             if type(code) is not int or not minimum <= code <= maximum:
                 raise WorkflowError('Invalid Windows virtual key (1–254)' if viewport.kind == 'windows'
@@ -765,6 +776,7 @@ class OmniRunner:
         self._streak = 0
         self._acted = False
         self.wait_remaining: float | None = None
+        self._repeat_budget: RepeatBudget | None = None
         self.last_decision = 'Waiting for first screenshot; no input'
 
     def _chain(self, key: str, trigger: int) -> list[dict]:
@@ -796,6 +808,13 @@ class OmniRunner:
         self._require_action_permission()
         self._require_fresh_capture()
 
+    def _tap(self, x: int, y: int, action: dict) -> None:
+        self._require_device_input()
+        if self.viewport.kind == 'windows':
+            self.device.tap(x, y, button=action.get('button', 'left'))
+        else:
+            self.device.tap(x, y)
+
     def _execute(self, action: dict, now: float) -> bool:
         # Every step must retain session ownership, including waits, dry runs
         # and run counters that do not send Android commands.
@@ -820,16 +839,13 @@ class OmniRunner:
                 raise WorkflowError('Moving image location unavailable; refusing tap')
             x, y = self._map_point(((bounds[0] + bounds[2]) / 2,
                                      (bounds[1] + bounds[3]) / 2))
-            self._require_device_input()
-            self.device.tap(x, y)
+            self._tap(x, y, action)
         elif kind in ('tap', 'double_tap'):
             x, y = self._map_point(action['point'])
-            self._require_device_input()
-            self.device.tap(x, y)
+            self._tap(x, y, action)
             if kind == 'double_tap':
                 # Recheck ownership and freshness before a follow-up touch.
-                self._require_device_input()
-                self.device.tap(x, y)
+                self._tap(x, y, action)
         elif kind in ('drag', 'swipe', 'hold'):
             start = self._map_point(action.get('start', action.get('point')))
             end = self._map_point(action.get('end', action.get('point')))
@@ -916,6 +932,7 @@ class OmniRunner:
         self.end_pending = False
         self._acted = False
         self.unknown_count = 0
+        self._repeat_budget = None
 
     def _discard_capture(self, now: float) -> None:
         """Discard a frame that cannot safely authorize the next action."""
@@ -1048,6 +1065,7 @@ class OmniRunner:
             self.chain_wait_until = 0
             self.end_pending = False
             self._acted = False
+            self._repeat_budget = None
             if observation.key:
                 self.log(f'State: {observation.label} ({observation.confidence:.0%})')
         if not observation.key:
@@ -1116,22 +1134,49 @@ class OmniRunner:
         if self.chain_index == 0:
             self.action_at = now
         step_index = self.chain_index
-        step_kind = chain[step_index]['kind']
-        try:
-            executed = self._execute(chain[self.chain_index], now)
-        except (ADBError, OSError):
-            # An interrupted touch/typing command may have partially reached
-            # Android. Do not silently advance or reuse an old recognition
-            # streak; treat the next screenshot as a new state observation.
-            self._invalidate_visual_state(now)
-            self.last_observation = UNKNOWN
-            raise
-        if executed:
-            self._acted = True
-        input_marker = ('no input' if self.dry_run or step_kind in ('wait', 'count_run')
-                        else 'command issued')
-        self.last_decision = (f'Action {step_index + 1}/{len(chain)}: '
-                              f'{step_kind} ({input_marker})')
+        step = chain[step_index]
+        step_kind = step['kind']
+        budget = None
+        if 'repeat' in step:
+            # The existing capture/detector path gates each repeated input.
+            # Never start an independent input thread or accumulate missed clicks.
+            if self._repeat_budget is None:
+                self._repeat_budget = RepeatBudget.start(step['repeat'], now)
+            budget = self._repeat_budget
+        observed_at = now + max(0.0, time.monotonic() - capture_started)
+        if budget is not None and budget.finished(observed_at):
+            self.chain_index += 1
+            self._repeat_budget = None
+            self.last_decision = f'Repeat ended: {budget.finished(observed_at)}; no input'
+        else:
+            if budget is not None and observed_at < budget.next_at:
+                self.wait_remaining = budget.next_at - observed_at
+                self.last_decision = 'Repeat interval; awaiting next fresh frame'
+                return observation
+            try:
+                executed = self._execute(step, now)
+            except (ADBError, OSError):
+                # An interrupted command may have partially reached the target.
+                # Discard stale recognition instead of advancing blindly.
+                self._invalidate_visual_state(now)
+                self.last_observation = UNKNOWN
+                raise
+            if executed:
+                self._acted = True
+            input_marker = ('no input' if self.dry_run or step_kind in ('wait', 'count_run')
+                            else 'command issued')
+            self.last_decision = (f'Action {step_index + 1}/{len(chain)}: '
+                                  f'{step_kind} ({input_marker})')
+            if budget is not None:
+                completed_at = now + max(0.0, time.monotonic() - capture_started)
+                budget.record(completed_at)
+                self.last_decision += f'; repeated {budget.count}'
+                if budget.finished(completed_at):
+                    self._repeat_budget = None
+                else:
+                    # Remain on this action until its quota/time expires or a
+                    # different state wins recognition. A new frame is mandatory.
+                    self.chain_index = step_index
         if self.chain_index >= len(chain):
             self.end_pending = bool(
                 self.terminal_key is None and action.get('end') and
