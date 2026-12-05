@@ -1,0 +1,4 @@
+# Native desktop adapter dependencies; existing baseline requirements remain separate.
+-r requirements.txt
+Pillow>=11.2.1,<14; sys_platform == "win32"
+pywin32>=308; sys_platform == "win32"
