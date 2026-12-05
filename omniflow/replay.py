@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from swordx.workflows import _safe_saved_image, step_order
+from swordx.detection import Viewport
 from .engine import (OmniDetector, WorkflowError, resolve_action_chain,
                      validate_action, validate_recognition_manifest,
                      validate_saved_action_chains)
@@ -48,6 +49,7 @@ def draft_recognition_inspector(
         'states': {key: detector.manifest['states'][key]},
         'actions': {key: action},
         'threshold': detector.threshold,
+        'viewport': detector.viewport.metadata(),
     }
     validate_recognition_manifest(manifest)
     draft = copy(detector)
@@ -56,7 +58,7 @@ def draft_recognition_inspector(
     return draft
 
 
-def describe_action_plan(action: dict, chain: list[dict]) -> list[str]:
+def describe_action_plan(action: dict, chain: list[dict], *, viewport=Viewport()) -> list[str]:
     """Validate and describe a draft or saved action sequence without input."""
     if action.get('passive'):
         return ['WAIT — no input will be sent']
@@ -67,13 +69,13 @@ def describe_action_plan(action: dict, chain: list[dict]) -> list[str]:
     if not chain:
         raise WorkflowError('Actionable state needs at least one action')
     for item in chain:
-        validate_action(item)
-        steps.append(action_summary(item))
+        validate_action(item, viewport)
+        steps.append(action_summary(item, viewport=viewport))
     return steps
 
 
 def describe_action_trace(chain: list[dict], *, passive: bool = False,
-                          initial_delay_seconds: int = 0) -> list[str]:
+                          initial_delay_seconds: int = 0, viewport=Viewport()) -> list[str]:
     """Explain validated runner steps in order without executing any of them.
 
     Coordinates are normalized 540×960 authoring positions, not Android
@@ -87,8 +89,11 @@ def describe_action_trace(chain: list[dict], *, passive: bool = False,
             f'Before step 1: delay {initial_delay_seconds}s after stable '
             'recognition (no input)')
     for index, action in enumerate(chain, 1):
-        kind = validate_action(action)
-        label = action_summary(action)
+        kind = validate_action(action, viewport)
+        label = action_summary(action, viewport=viewport)
+        if viewport.kind == 'windows':
+            lines.append(f'{index}. {label}\n   DRY RUN · No input sent')
+            continue
         if kind == 'tap_match':
             effect = ('Tap center of the currently matched image after two '
                       'consistent fresh screenshots; no fixed target')
@@ -131,7 +136,7 @@ def describe_selected_actions(detector: OmniDetector, key: str,
     action = detector.actions[key]
     chain = resolve_action_chain(
         action, len(detector.manifest['states'].get(key, [])), trigger)
-    return describe_action_plan(action, chain)
+    return describe_action_plan(action, chain, viewport=detector.viewport)
 
 
 def describe_recognition_evidence(detector: OmniDetector,
@@ -198,6 +203,7 @@ def audit_draft_saved_captures(
                 'label': 'Unsaved draft', 'skip_template': True,
                 'conditions': conditions, 'condition_match': condition_match}},
             'threshold': detector.threshold,
+        'viewport': detector.viewport.metadata(),
         }
         # Even when an image gate is disabled, malformed numeric draft
         # settings must not be interpreted as valid by offline diagnostics.
@@ -220,7 +226,7 @@ def audit_draft_saved_captures(
             'evidence': [],
         }
         results.append(result)
-        frame, reason = _read_saved_capture(detector.folder, action.get('capture'))
+        frame, reason = _read_saved_capture(detector.folder, action.get('capture'), viewport=detector.viewport)
         if frame is None:
             result['reason'] = reason
             continue
@@ -239,7 +245,7 @@ def audit_draft_saved_captures(
     return results
 
 
-def _read_saved_capture(folder: Path, name: str | None) -> tuple[np.ndarray | None, str]:
+def _read_saved_capture(folder: Path, name: str | None, *, viewport=Viewport()) -> tuple[np.ndarray | None, str]:
     """Reuse the exact read-only path/geometry checks for every replay."""
     if not name:
         return None, 'No saved screenshot (legacy or unrecorded state)'
@@ -264,8 +270,9 @@ def _read_saved_capture(folder: Path, name: str | None) -> tuple[np.ndarray | No
     if (not isinstance(frame, np.ndarray) or frame.ndim != 3 or
             frame.shape[2] != 3 or frame.dtype != np.uint8 or not frame.size):
         return None, 'Saved screenshot is unreadable'
-    if frame.shape != (960, 540, 3):
-        return None, 'Saved screenshot must be a normalized 540×960 color image'
+    if frame.shape != (viewport.size[1], viewport.size[0], 3):
+        return None, ('Saved screenshot must match the recorded client dimensions' if viewport.kind == 'windows'
+                      else 'Saved screenshot must be a normalized 540×960 color image')
     return frame, ''
 
 
@@ -283,7 +290,7 @@ def replay_saved_action_map(
     if source_key not in detector.actions:
         raise WorkflowError('Recorded source state no longer exists')
     frame, reason = _read_saved_capture(
-        detector.folder, detector.actions[source_key].get('capture'))
+        detector.folder, detector.actions[source_key].get('capture'), viewport=detector.viewport)
     if frame is None:
         raise WorkflowError(reason)
     winner, _details = detector.inspect(frame)
@@ -293,7 +300,7 @@ def replay_saved_action_map(
     chain = resolve_action_chain(
         action, len(detector.manifest['states'].get(winner.key, [])),
         winner.trigger)
-    describe_action_plan(action, chain)  # Revalidate the selected commands.
+    describe_action_plan(action, chain, viewport=detector.viewport)  # Revalidate the selected commands.
     if any(step.get('kind') == 'tap_match' for step in chain):
         if winner.location is None:
             raise WorkflowError('Moving image position unavailable on this screenshot')
@@ -301,7 +308,7 @@ def replay_saved_action_map(
         # execution retain the dynamic target and fresh-frame confirmation.
         x1, y1, x2, y2 = winner.location
         preview_point = [round((x1 + x2) / 2), round((y1 + y2) / 2)]
-        chain = [({'kind': 'tap', 'point': preview_point}
+        chain = [({**step, 'kind': 'tap', 'point': preview_point}
                   if step.get('kind') == 'tap_match' else step)
                  for step in chain]
     return (frame, chain, bool(action.get('passive')), winner.label,
@@ -331,7 +338,7 @@ def replay_saved_captures(folder: Path) -> list[dict]:
             'evidence': [],
         }
         results.append(item)
-        frame, reason = _read_saved_capture(detector.folder, action.get('capture'))
+        frame, reason = _read_saved_capture(detector.folder, action.get('capture'), viewport=detector.viewport)
         if frame is None:
             item['reason'] = reason
             continue

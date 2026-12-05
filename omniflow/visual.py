@@ -17,7 +17,7 @@ from swordx.detection import SIZE, Viewport, normalize
 MAX_SAVED_IMAGE_BYTES = 32 * 1024 * 1024
 
 
-def load_screenshot_file(path: Path) -> np.ndarray:
+def load_screenshot_file(path: Path, *, viewport=Viewport()) -> np.ndarray:
     """Load an explicit user-selected portrait capture; never touch a device.
 
     A screenshot with a different aspect ratio would silently shift the
@@ -36,6 +36,8 @@ def load_screenshot_file(path: Path) -> np.ndarray:
             or frame.dtype != np.uint8):
         raise ValueError('Screenshot must contain a normal 8-bit color image')
     height, width = frame.shape[:2]
+    if viewport.kind == 'windows':
+        return viewport.require_native(frame)
     if (width * height > 16_000_000 or
             ((width, height) != (749, 1369) and
              (height <= width or abs(height / width - 16 / 9) > 0.02 * 16 / 9))):
@@ -89,10 +91,25 @@ def sample_average(frame: np.ndarray, rect: Sequence[int], *, viewport=Viewport(
     return [int(round(v)) for v in image[y1:y2, x1:x2].mean(axis=(0, 1))]
 
 
-def action_summary(action: dict) -> str:
+def action_summary(action: dict, *, viewport=Viewport()) -> str:
     if not isinstance(action, dict):
         return 'Invalid action — review required'
     kind = action.get('kind', 'unknown')
+    if viewport.kind == 'windows':
+        label = {'tap': 'Click selected location', 'tap_match': 'Click found image',
+                 'double_tap': 'Double-click selected location',
+                 'key': f'Windows key {action.get("code", "?")}'}.get(kind)
+        if label is not None:
+            if kind != 'key':
+                label += f' · {action.get("button", "left")} button'
+            repeat = action.get('repeat')
+            if isinstance(repeat, dict):
+                label += f' · repeat every {repeat.get("interval_ms", 50)} ms while matched'
+                if repeat.get('max_actions'):
+                    label += f' · max {repeat["max_actions"]} actions'
+                if repeat.get('timeout_seconds'):
+                    label += f' · max {repeat["timeout_seconds"]} s'
+            return label
     if kind == 'tap':
         return 'Tap location selected on screen'
     if kind == 'tap_match':

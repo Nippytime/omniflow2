@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from .adb import ADB, ADBError
-from .detection import SIZE, normalize
+from .detection import SIZE, Viewport, normalize
 from .storage import duplicate_workflow
 from .workflows import (
     BUILTIN, create_workflow, list_workflows, load_step, record_step,
@@ -317,9 +317,11 @@ class CaptureCanvas(QWidget):
 
 
 class RecorderDialog(QDialog):
-    def __init__(self, serial: str, selected_workflow: str = '', parent=None, base=None):
+    def __init__(self, serial: str, selected_workflow: str = '', parent=None, base=None,
+                 *, native_capture=None):
         super().__init__(parent)
         self.base = base
+        self.native_capture = native_capture
         self.serial = serial
         self.selected_workflow = selected_workflow
         self.editing_key: str | None = None
@@ -334,6 +336,19 @@ class RecorderDialog(QDialog):
         self.setMinimumSize(850, 760)
         self._build()
         self._refresh_workflows()
+        if self.native_capture is not None:
+            self.capture_button.setText('Capture / replace application screen')
+            self.canvas.setMinimumSize(420, 300)
+            self.resize(1390, 870)
+            for index in (1, 2, 4, 5):
+                self.buttons[index].setText(('Click' if index % 3 == 1 else 'Drag') + f' {index // 3 + 1}')
+
+    @property
+    def viewport(self):
+        folder = self._folder()
+        if self.native_capture is not None and folder is not None:
+            return Viewport.from_manifest(json.loads((folder / 'manifest.json').read_text(encoding='utf-8')))
+        return Viewport()
 
     def _build(self):
         layout = QHBoxLayout(self)
@@ -558,7 +573,7 @@ class RecorderDialog(QDialog):
         """Make unavailable actions visibly disabled, without losing their settings."""
         folder = self._folder()
         has_workflow = folder is not None
-        capture = has_workflow and bool(self.serial)
+        capture = has_workflow and (bool(self.serial) or self.native_capture is not None)
         editing = has_workflow and self.editing_key is not None
         self.new_state_button.setEnabled(has_workflow)
         self.delete_button.setEnabled(editing)
@@ -659,6 +674,12 @@ class RecorderDialog(QDialog):
         self.workflows.addItem('Select or create workflow…', '')
         for name, folder in list_workflows(self.base).items():
             if name != BUILTIN:
+                if self.native_capture is not None:
+                    try:
+                        if Viewport.from_manifest(json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))).kind != 'windows':
+                            continue
+                    except (OSError, ValueError, TypeError):
+                        continue
                 self.workflows.addItem(name, str(folder))
         self.workflows.blockSignals(False)
         index = self.workflows.findText(keep)
@@ -677,7 +698,11 @@ class RecorderDialog(QDialog):
         if not ok:
             return
         try:
-            create_workflow(name, self.base)
+            if self.native_capture is not None:
+                frame = self.native_capture()
+                create_workflow(name, self.base, viewport=Viewport('windows', (frame.shape[1], frame.shape[0])))
+            else:
+                create_workflow(name, self.base)
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, 'Workflow', str(exc))
             return
@@ -835,11 +860,12 @@ class RecorderDialog(QDialog):
         self._progress()
 
     def _capture(self):
-        if not self.serial:
+        if not self.serial and self.native_capture is None:
             QMessageBox.information(self, 'Device', 'Select a MuMu device in the main window first.')
             return
         try:
-            frame = normalize(ADB(serial=self.serial).screenshot())
+            frame = (self.viewport.require_native(self.native_capture())
+                     if self.native_capture is not None else normalize(ADB(serial=self.serial).screenshot()))
             if self.editing_key:
                 self.canvas.replace_frame(frame)
             else:
@@ -849,7 +875,7 @@ class RecorderDialog(QDialog):
             self._field_changed()
             self._set_mode(0)
             self._progress()
-        except ADBError as exc:
+        except (ADBError, OSError, ValueError, RuntimeError) as exc:
             QMessageBox.warning(self, 'Capture failed', str(exc))
 
     def _sync_durations(self):

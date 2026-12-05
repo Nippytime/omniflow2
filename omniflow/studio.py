@@ -606,7 +606,8 @@ class ReplayResultsDialog(QDialog):
                 self._folder, self._results[row]['expected_key'])
             dialog = ActionMapDialog(
                 frame, chain, passive=passive, saved_label=label,
-                initial_delay_seconds=delay, parent=self)
+                initial_delay_seconds=delay, parent=self,
+                viewport=Viewport.from_manifest(json.loads((self._folder / 'manifest.json').read_text(encoding='utf-8'))))
         except (WorkflowError, OSError, ValueError, TypeError, KeyError,
                 cv2.error) as exc:
             QMessageBox.warning(
@@ -619,7 +620,7 @@ class ActionMapDialog(QDialog):
     """Read-only screenshot overlay of validated, numbered action targets."""
 
     def __init__(self, frame, actions, *, alternatives=False, passive=False,
-                 saved_label=None, initial_delay_seconds=0, parent=None):
+                 saved_label=None, initial_delay_seconds=0, parent=None, viewport=Viewport()):
         super().__init__(parent)
         self.setWindowTitle('Action target map · Read-only')
         self.resize(830, 810)
@@ -630,9 +631,9 @@ class ActionMapDialog(QDialog):
         # rather than the stricter new-selection-only validate_point().
         if not passive:
             for action in actions:
-                validate_action(action)
+                validate_action(action, viewport)
         layout = QHBoxLayout(self)
-        rgb = cv2.cvtColor(require_frame(frame), cv2.COLOR_BGR2RGB)
+        rgb = cv2.cvtColor(require_frame(frame, viewport=viewport), cv2.COLOR_BGR2RGB)
         self.annotated = QPixmap.fromImage(QImage(
             rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0],
             QImage.Format_RGB888).copy())
@@ -643,16 +644,16 @@ class ActionMapDialog(QDialog):
                     kind, label = action['kind'], str(index)
                     color = QColor('#f0cb70')
                     if kind in ('tap', 'double_tap', 'field_text'):
-                        point = QPoint(*_target(action['point'], SIZE))
+                        point = QPoint(*_target(action['point'], viewport.size, size=viewport.size))
                         CaptureCanvas._draw_marker(painter, point, label, color)
                     elif kind in ('hold', 'swipe', 'drag'):
                         # Mirror OmniRunner._execute: older workflows may
                         # encode a stationary swipe as point, or a hold as
                         # start/end. Both are valid runner inputs.
                         start = QPoint(*_target(
-                            action.get('start', action.get('point')), SIZE))
+                            action.get('start', action.get('point')), viewport.size, size=viewport.size))
                         end = QPoint(*_target(
-                            action.get('end', action.get('point')), SIZE))
+                            action.get('end', action.get('point')), viewport.size, size=viewport.size))
                         if start != end:
                             CaptureCanvas._draw_arrow(painter, start, end, color)
                         CaptureCanvas._draw_marker(painter, start, label, color)
@@ -678,7 +679,7 @@ class ActionMapDialog(QDialog):
         self.details.setPlainText(
             '\n'.join(describe_action_trace(
                 actions, passive=passive,
-                initial_delay_seconds=initial_delay_seconds)))
+                initial_delay_seconds=initial_delay_seconds, viewport=viewport)))
         sidebar.addWidget(self.details, 1)
         note = QLabel(
             ('Read-only saved replay map. Workflow and screenshot were '
@@ -697,8 +698,8 @@ class ActionMapDialog(QDialog):
 
 
 class OmniStudio(RecorderDialog):
-    def __init__(self, serial='', selected_workflow='', parent=None, base=None):
-        super().__init__(serial, selected_workflow, parent, base=base)
+    def __init__(self, serial='', selected_workflow='', parent=None, base=None, *, native_capture=None):
+        super().__init__(serial, selected_workflow, parent, base=base, native_capture=native_capture)
         self.setWindowTitle('OmniFlow · Visual Workflow Studio')
         self.import_screenshot_button = QPushButton('Load screenshot from file…')
         self.import_screenshot_button.setObjectName('subtle')
@@ -926,6 +927,20 @@ class OmniStudio(RecorderDialog):
                 ('Launch selected game', {'kind': 'launch'}),
                 ('Mark run complete', {'kind': 'count_run'})):
             self.action_preset.addItem(label, spec)
+        if self.native_capture is not None:
+            self.action_preset.clear()
+            for label, spec in (
+                    ('Click location', {'kind': 'tap'}),
+                    ('Click moving image', {'kind': 'tap_match'}),
+                    ('Auto-click location', {'kind': 'tap', 'repeat': {}}),
+                    ('Auto-click moving image', {'kind': 'tap_match', 'repeat': {}}),
+                    ('Double click', {'kind': 'double_tap'}),
+                    ('Press key', {'kind': 'key', 'code': 13}),
+                    ('Repeat key', {'kind': 'key', 'code': 13, 'repeat': {}}),
+                    ('Wait', {'kind': 'wait', 'seconds': 1}),
+                    ('Mark run complete', {'kind': 'count_run'})):
+                self.action_preset.addItem(label, spec)
+            self.import_screenshot_button.setToolTip('Load a screenshot at the recorded client dimensions. No input is sent.')
         action_starter.addWidget(self.action_preset, 1)
         action_starter_button = QPushButton('Set up action…')
         action_starter_button.setToolTip(
@@ -1024,7 +1039,7 @@ class OmniStudio(RecorderDialog):
             path = _safe_saved_image(folder, 'captures', name)
             frame = cv2.imread(str(path), cv2.IMREAD_COLOR)
             if (not isinstance(frame, np.ndarray) or
-                    frame.shape != (960, 540, 3) or frame.dtype != np.uint8):
+                    frame.shape != (self.viewport.size[1], self.viewport.size[0], 3) or frame.dtype != np.uint8):
                 raise ValueError(
                     'Saved screenshot is missing, damaged or not normalized '
                     'to 540×960; select another source state')
@@ -1040,12 +1055,12 @@ class OmniStudio(RecorderDialog):
                 self, 'Screenshot file', 'Select or create a workflow first.')
             return
         filename, _ = QFileDialog.getOpenFileName(
-            self, 'Choose a portrait game screenshot', '',
-            'Game screenshots (*.png *.jpg *.jpeg *.bmp)')
+            self, 'Choose a screenshot', '',
+            'Screenshots (*.png *.jpg *.jpeg *.bmp)')
         if not filename:
             return
         try:
-            frame = load_screenshot_file(filename)
+            frame = load_screenshot_file(filename, viewport=self.viewport) if self.native_capture is not None else load_screenshot_file(filename)
         except (ValueError, OSError, cv2.error) as exc:
             QMessageBox.warning(self, 'Cannot load screenshot', str(exc))
             return
@@ -1265,7 +1280,7 @@ class OmniStudio(RecorderDialog):
         self._field_changed()
 
     def _search_rect_option(self):
-        return list(self._search_rect or [0, 0, 540, 960]) if self.search_enabled.isChecked() else None
+        return list(self._search_rect or [0, 0, *self.viewport.size]) if self.search_enabled.isChecked() else None
 
     def _refresh_search_controls(self):
         enabled = self.search_enabled.isChecked()
@@ -1289,7 +1304,7 @@ class OmniStudio(RecorderDialog):
         self._remember_edit(previous)
         self._search_enabled = enabled
         if enabled and self._search_rect is None:
-            self._search_rect = [0, 0, 540, 960]
+            self._search_rect = [0, 0, *self.viewport.size]
         self._refresh_search_controls()
         self._field_changed()
 
@@ -1298,7 +1313,7 @@ class OmniStudio(RecorderDialog):
         if image is None:
             return
         dialog = ZoneCaptureDialog(
-            image, 'region', initial=self._search_rect_option(), parent=self)
+            image, 'region', initial=self._search_rect_option(), parent=self, viewport=self.viewport)
         if dialog.exec() == QDialog.Accepted:
             bounds = dialog.result_selection()
             if bounds != self._search_rect_option():
@@ -1310,9 +1325,9 @@ class OmniStudio(RecorderDialog):
     def _whole_screen_search(self):
         if not self.search_enabled.isChecked():
             return
-        if self._search_rect != [0, 0, 540, 960]:
+        if self._search_rect != [0, 0, *self.viewport.size]:
             self._remember_edit()
-            self._search_rect = [0, 0, 540, 960]
+            self._search_rect = [0, 0, *self.viewport.size]
             self._refresh_search_controls()
             self._field_changed()
 
@@ -1446,7 +1461,7 @@ class OmniStudio(RecorderDialog):
         self._clear_edit_history()
 
     @staticmethod
-    def _validate_saved_studio_fields(action):
+    def _validate_saved_studio_fields(action, viewport=Viewport()):
         """Check imported WHEN/THEN data before changing the active editor."""
         from .engine import WorkflowError, validate_action, validate_condition
 
@@ -1459,7 +1474,7 @@ class OmniStudio(RecorderDialog):
             raise WorkflowError('Invalid saved conditions: expected a list')
         for index, rule in enumerate(conditions, 1):
             try:
-                validate_condition(rule)
+                validate_condition(rule, viewport.size)
             except WorkflowError as exc:
                 raise WorkflowError(f'Invalid saved condition {index}: {exc}') from exc
         from .engine import SIZE, WorkflowError
@@ -1469,7 +1484,7 @@ class OmniStudio(RecorderDialog):
                     any(type(v) is not int for v in area)):
                 raise WorkflowError('Invalid saved moving-image search rectangle')
             x1, y1, x2, y2 = area
-            if not (0 <= x1 < x2 <= SIZE[0] and 0 <= y1 < y2 <= SIZE[1]):
+            if not (0 <= x1 < x2 <= viewport.size[0] and 0 <= y1 < y2 <= viewport.size[1]):
                 raise WorkflowError('Invalid saved moving-image search bounds')
             if action.get('skip_template'):
                 raise WorkflowError('Moving-image search requires image matching')
@@ -1482,7 +1497,7 @@ class OmniStudio(RecorderDialog):
                     'Invalid saved action chain: active states need an action')
             for index, step in enumerate(chain, 1):
                 try:
-                    validate_action(step)
+                    validate_action(step, viewport)
                 except WorkflowError as exc:
                     raise WorkflowError(f'Invalid saved action {index}: {exc}') from exc
 
@@ -1493,7 +1508,7 @@ class OmniStudio(RecorderDialog):
                     (self._folder() / 'manifest.json').read_text(encoding='utf-8'))
                 key = current.data(Qt.UserRole)
                 action = manifest['actions'][key]
-                self._validate_saved_studio_fields(action)
+                self._validate_saved_studio_fields(action, self.viewport)
                 # Preserve recorder-level control validation and its useful
                 # imported-settings errors before the wider runtime matcher
                 # preflight. The base selector applies the same guard again
@@ -1508,6 +1523,7 @@ class OmniStudio(RecorderDialog):
                     'states': {key: manifest['states'][key]},
                     'actions': {key: action},
                     'threshold': manifest.get('threshold', 0.82),
+                    **({'viewport': manifest['viewport']} if 'viewport' in manifest else {}),
                 })
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 # An invalid imported rule/step must not replace the selected
@@ -1550,7 +1566,7 @@ class OmniStudio(RecorderDialog):
                     item.get('rect'), (list, tuple)):
                 continue
             try:
-                validate_zone(item['rect'])
+                validate_zone(item['rect'], self.viewport.size)
             except (TypeError, ValueError):
                 continue
             overlays.append(dict(item))
@@ -1559,7 +1575,7 @@ class OmniStudio(RecorderDialog):
         for rule in self.extra_conditions:
             self.rules_list.addItem(condition_summary(rule))
         for i, action in enumerate(self.extra_chain or []):
-            self.actions_list.addItem(f'{i+1}. {action_summary(action)}')
+            self.actions_list.addItem(f'{i+1}. {action_summary(action, viewport=self.viewport)}')
         if rule_row >= 0 and self.rules_list.count():
             self.rules_list.setCurrentRow(min(rule_row, self.rules_list.count()-1))
         if action_row >= 0 and self.actions_list.count():
@@ -1571,10 +1587,11 @@ class OmniStudio(RecorderDialog):
         """Prefer the loaded capture; use the selected emulator if necessary."""
         if self.canvas.frame is not None and not self.needs_recapture:
             return self.canvas.frame
-        if self.serial:
+        if self.serial or self.native_capture is not None:
             from .devices import Device
             try:
-                image = require_frame(Device(serial=self.serial).screenshot())
+                image = (self.viewport.require_native(self.native_capture()) if self.native_capture is not None
+                         else require_frame(Device(serial=self.serial).screenshot()))
             except Exception as exc:
                 QMessageBox.warning(self, 'Capture game screen', f'Could not capture MuMu: {exc}')
                 return None
@@ -1609,7 +1626,7 @@ class OmniStudio(RecorderDialog):
         if image is None:
             return
         dialog=RuleEditor(self.canvas.boxes[0], initial=initial, parent=self,
-                          frame=image)
+                          frame=image, viewport=self.viewport)
         if dialog.exec()==QDialog.Accepted:
             try:
                 result = dialog.result_rule()
@@ -1626,14 +1643,14 @@ class OmniStudio(RecorderDialog):
         if row<0:return
         from .engine import WorkflowError, validate_condition
         try:
-            validate_condition(self.extra_conditions[row])
+            validate_condition(self.extra_conditions[row], self.viewport.size)
         except WorkflowError as exc:
             QMessageBox.warning(
                 self, 'Invalid rule',
                 f'{exc}. Remove this rule and add a valid replacement.')
             return
         image = self._editor_frame()
-        dialog=RuleEditor(initial=self.extra_conditions[row],parent=self,frame=image)
+        dialog=RuleEditor(initial=self.extra_conditions[row],parent=self,frame=image, viewport=self.viewport)
         if dialog.exec()==QDialog.Accepted:
             try:
                 result = dialog.result_rule()
@@ -1693,8 +1710,14 @@ class OmniStudio(RecorderDialog):
             return
         self._create_action(preset, image)
 
+    def _action_editor(self, initial, image):
+        if self.native_capture is not None:
+            from .native_actions import NativeActionDialog
+            return NativeActionDialog(image, self.viewport, self, initial=initial)
+        return ActionEditor(initial, parent=self, frame=image)
+
     def _create_action(self, initial, image):
-        dialog = ActionEditor(initial, parent=self, frame=image)
+        dialog = self._action_editor(initial, image)
         if dialog.exec() == QDialog.Accepted:
             try:
                 result = dialog.result_action()
@@ -1712,14 +1735,14 @@ class OmniStudio(RecorderDialog):
         if row<0:return
         from .engine import WorkflowError, validate_action
         try:
-            validate_action(self.extra_chain[row])
+            validate_action(self.extra_chain[row], self.viewport)
         except WorkflowError as exc:
             QMessageBox.warning(
                 self, 'Invalid action',
                 f'{exc}. Remove this action and add a valid replacement.')
             return
         image = self._editor_frame()
-        dialog=ActionEditor(self.extra_chain[row],parent=self,frame=image)
+        dialog = self._action_editor(self.extra_chain[row], image)
         if dialog.exec()==QDialog.Accepted:
             try:
                 result = dialog.result_action()
@@ -1788,7 +1811,7 @@ class OmniStudio(RecorderDialog):
             choices = resolve_action_chain(action, 1)
             for index, gesture in enumerate(choices, 1):
                 try:
-                    validate_action(gesture)
+                    validate_action(gesture, self.viewport)
                 except WorkflowError as exc:
                     raise WorkflowError(
                         f'Legacy alternative {index}: {exc}') from exc
@@ -1802,7 +1825,7 @@ class OmniStudio(RecorderDialog):
                 from swordx.workflows import validate_recorded_gesture
                 for index, gesture in enumerate(choices, 1):
                     try:
-                        validate_recorded_gesture(gesture)
+                        validate_recorded_gesture(gesture, self.viewport.size)
                     except ValueError as exc:
                         raise WorkflowError(
                             f'Legacy gesture {index}: {exc}') from exc
@@ -1821,7 +1844,7 @@ class OmniStudio(RecorderDialog):
                             f'Region {index} needs its own paired tap/drag '
                             'or both region and gesture must be removed')
         chain = resolve_action_chain(action, regions)
-        steps = describe_action_plan(action, chain)
+        steps = describe_action_plan(action, chain, viewport=self.viewport)
         paired = (legacy and regions > 1 and len(action['gestures']) > 1)
         return action, steps, choices if paired else chain, paired
 
@@ -1861,7 +1884,7 @@ class OmniStudio(RecorderDialog):
                 self.canvas.frame, targets, alternatives=paired,
                 passive=bool(action['passive']),
                 initial_delay_seconds=action['pre_tap_delay_seconds'],
-                parent=self)
+                parent=self, viewport=self.viewport)
         except (ValueError, TypeError, KeyError, cv2.error) as exc:
             self.action_preview_status.setText(
                 f'Action map unavailable: {exc}. Nothing saved or tapped.')
@@ -1898,7 +1921,7 @@ class OmniStudio(RecorderDialog):
                     'Detection regions differ from the saved image templates. '
                     'Save the revised regions before testing their similarity')
             frame = self.canvas.frame
-            image = frame if frame.shape == (SIZE[1], SIZE[0], 3) else normalize(frame)
+            image = require_frame(frame, viewport=self.viewport) if self.native_capture is not None else (frame if frame.shape == (SIZE[1], SIZE[0], 3) else normalize(frame))
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
             area = self._search_rect_option()
             results = ([detector._find_movable_template(gray, probe, area)
@@ -1935,7 +1958,7 @@ class OmniStudio(RecorderDialog):
             # which can replace a legacy preview and mark the editor dirty.
             for index, rule in enumerate(self.extra_conditions, 1):
                 try:
-                    validate_condition(rule)
+                    validate_condition(rule, self.viewport.size)
                 except WorkflowError as exc:
                     raise WorkflowError(f'Condition {index}: {exc}') from exc
         except (WorkflowError, ValueError, TypeError, KeyError) as exc:
@@ -1948,7 +1971,7 @@ class OmniStudio(RecorderDialog):
                 'Condition test unavailable: no valid screenshot was captured.')
             return
         try:
-            results = preview_condition_details(image, self.extra_conditions)
+            results = preview_condition_details(image, self.extra_conditions, viewport=self.viewport)
             outcomes = [item['passed'] for item in results]
         except (WorkflowError, ValueError, TypeError, KeyError, cv2.error) as exc:
             self.rule_test_status.setText(f'Condition test failed: {exc}')
@@ -1981,7 +2004,7 @@ class OmniStudio(RecorderDialog):
         try:
             for index, rule in enumerate(self.extra_conditions, 1):
                 try:
-                    validate_condition(rule)
+                    validate_condition(rule, self.viewport.size)
                 except WorkflowError as exc:
                     raise WorkflowError(f'Condition {index}: {exc}') from exc
             mode = self.condition_logic.currentData()
@@ -2028,7 +2051,7 @@ class OmniStudio(RecorderDialog):
             else:
                 # A never-saved condition-only state has no image gate. Its
                 # rules use the same OCR/pixel evaluator as the live engine.
-                evaluated = preview_condition_details(image, self.extra_conditions)
+                evaluated = preview_condition_details(image, self.extra_conditions, viewport=self.viewport)
                 outcomes = [part['passed'] for part in evaluated]
                 matched = all(outcomes) if mode == 'all' else any(outcomes)
                 phase = 'conditions passed' if matched else 'conditions failed'
@@ -2059,7 +2082,7 @@ class OmniStudio(RecorderDialog):
                 raise WorkflowError('Select or create a workflow first')
             for index, condition in enumerate(self.extra_conditions, 1):
                 try:
-                    validate_condition(condition)
+                    validate_condition(condition, self.viewport.size)
                 except WorkflowError as exc:
                     raise WorkflowError(f'Condition {index}: {exc}') from exc
             if not self.rules_only.isChecked() and self._visual_dirty:
@@ -2128,7 +2151,9 @@ class OmniStudio(RecorderDialog):
             # ready when the live runner would fail action startup preflight.
             # Check nonwinning states too, before asking MuMu for a frame.
             validate_saved_action_chains(detector.manifest)
-            if self.serial:
+            if self.native_capture is not None:
+                screenshot=self.viewport.require_native(self.native_capture())
+            elif self.serial:
                 screenshot=Device(serial=self.serial).screenshot()
             elif self.canvas.frame is not None:
                 screenshot=self.canvas.frame
@@ -2146,7 +2171,7 @@ class OmniStudio(RecorderDialog):
                 'Saved workflow inspected on one screenshot. No actions were executed.')
             message.setDetailedText('\n'.join(lines))
             message.exec()
-        except (ADBError, WorkflowError, OSError, ValueError,
+        except (ADBError, WorkflowError, OSError, ValueError, RuntimeError,
                 KeyError, TypeError, cv2.error) as exc:
             QMessageBox.warning(self, 'Recognition test', str(exc))
 
@@ -2197,11 +2222,11 @@ class OmniStudio(RecorderDialog):
         # Copied/imported rules may bypass the RuleEditor dialog.
         # Fail before any manifest or screenshot writes, including for states
         # that still require an image template.
-        from .engine import WorkflowError, validate_condition
+        from .engine import WorkflowError, validate_action, validate_condition
         try:
             for index, rule in enumerate(self.extra_conditions, 1):
                 try:
-                    validate_condition(rule)
+                    validate_condition(rule, self.viewport.size)
                 except WorkflowError as exc:
                     raise WorkflowError(f'Condition {index}: {exc}') from exc
         except WorkflowError as exc:
@@ -2213,7 +2238,7 @@ class OmniStudio(RecorderDialog):
             from .engine import WorkflowError, validate_action
             try:
                 for step in self.extra_chain:
-                    validate_action(step)
+                    validate_action(step, self.viewport)
             except WorkflowError as exc:
                 QMessageBox.warning(self, 'Actions', str(exc))
                 return
@@ -2245,9 +2270,17 @@ class OmniStudio(RecorderDialog):
                     probes = data['states'][self.editing_key]
                 else:
                     probes = [box for box in self.canvas.boxes if box is not None]
-                _validate_search_rect(self._search_rect_option(), probes)
+                _validate_search_rect(self._search_rect_option(), probes, self.viewport.size)
             except ValueError as exc:
                 QMessageBox.warning(self, 'Moving image search', str(exc))
+                return
+        if self.native_capture is not None and self.extra_chain is None and not self.passive.isChecked():
+            try:
+                for gesture in self.canvas.gestures:
+                    if gesture is not None:
+                        validate_action(gesture, self.viewport)
+            except WorkflowError as exc:
+                QMessageBox.warning(self, 'Actions', str(exc))
                 return
         super()._save()
         if self._dirty or not self.editing_key:
