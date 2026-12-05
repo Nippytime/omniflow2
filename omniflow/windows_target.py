@@ -153,18 +153,50 @@ class WindowsTarget:
         except (OSError, self.psutil.Error, gui.error) as exc:
             raise TargetUnavailable('Window geometry unavailable') from exc
 
+    def _require_visible_client(self, rect, user):
+        """Reject obscured/offscreen captures instead of recording another app."""
+        vx, vy, vw, vh = (user.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+        left, top, right, bottom = rect
+        if not (vx <= left < right <= vx + vw and vy <= top < bottom <= vy + vh):
+            raise TargetUnavailable('Keep the entire target client area on screen')
+        gui = self.gui
+        seen = {self.info.hwnd}
+        hwnd = self.info.hwnd
+        try:
+            for _ in range(1024):
+                hwnd = gui.GetWindow(hwnd, 3)  # GW_HWNDPREV
+                if not hwnd:
+                    return
+                if hwnd in seen:
+                    break
+                seen.add(hwnd)
+                if not gui.IsWindowVisible(hwnd) or gui.IsIconic(hwnd):
+                    continue
+                x1, y1, x2, y2 = gui.GetWindowRect(hwnd)
+                if max(x1, left) < min(x2, right) and max(y1, top) < min(y2, bottom):
+                    raise TargetUnavailable(
+                        'Target is covered by another window; bring it forward '
+                        'or arrange Studio beside it')
+        except (OSError, gui.error) as exc:
+            raise TargetUnavailable('Could not verify visible target area') from exc
+        raise TargetUnavailable('Window stacking changed; capture again')
+
     def capture(self) -> WindowFrame:
         from PIL import ImageGrab
         started = time.monotonic()
-        with _physical_pixels():
+        with _physical_pixels() as user:
             rect = self._rect()
+            self._require_visible_client(rect, user)
             try:
-                image = ImageGrab.grab(window=self.info.hwnd, bbox=rect)
+                # Visible desktop pixels at the physical client rectangle.
+                # Never use cached/background HWND rendering as a fallback.
+                image = ImageGrab.grab(bbox=rect, all_screens=True)
                 pixels = np.asarray(image.convert('RGB'))[:, :, ::-1].copy()
             except (OSError, ValueError) as exc:
                 raise TargetUnavailable('Window capture failed') from exc
             if self._rect() != rect:
                 raise TargetUnavailable('Window moved or resized during capture')
+            self._require_visible_client(rect, user)
             if (pixels.shape != (rect[3] - rect[1], rect[2] - rect[0], 3)
                     or not pixels.size or int(pixels.max()) == int(pixels.min())):
                 raise TargetUnavailable('Window returned blank or invalid pixels')
@@ -198,6 +230,7 @@ class WindowsTarget:
                 events = [_keyboard(action.key), _keyboard(action.key, up=True)]
             if self._rect(foreground=True) != rect:
                 raise TargetUnavailable('Target changed before input')
+            self._require_visible_client(rect, user)
             _send(user, events)
 
 

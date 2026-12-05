@@ -21,6 +21,7 @@ class NativeTargetTests(unittest.TestCase):
         self.gui.IsWindowVisible.return_value = True
         self.gui.IsIconic.return_value = False
         self.gui.GetForegroundWindow.return_value = 17
+        self.gui.GetWindow.return_value = 0
         self.gui.GetClassName.return_value = 'Sample'
         self.gui.GetWindowText.return_value = 'Test window'
         self.gui.GetClientRect.return_value = (0, 0, 100, 60)
@@ -45,6 +46,30 @@ class NativeTargetTests(unittest.TestCase):
         send = patch('omniflow.windows_target._send')
         self.send = send.start()
         self.addCleanup(send.stop)
+
+    def test_capture_uses_fresh_desktop_client_pixels_not_hwnd_render(self):
+        from PIL import Image
+        first = np.zeros((60, 100, 3), np.uint8)
+        second = first.copy()
+        first[4:9, 3:8] = [250, 20, 5]
+        second[17:23, 40:48] = [5, 20, 250]
+        with patch('PIL.ImageGrab.grab', side_effect=[
+                Image.fromarray(first), Image.fromarray(second)]) as grab:
+            a = self.target.capture()
+            b = self.target.capture()
+        self.assertEqual(grab.call_count, 2)
+        for call in grab.call_args_list:
+            self.assertEqual(call.kwargs, {'bbox': (10, 20, 110, 80), 'all_screens': True})
+        np.testing.assert_array_equal(a.pixels, first[:, :, ::-1])
+        np.testing.assert_array_equal(b.pixels, second[:, :, ::-1])
+
+    def test_obscured_capture_never_reads_desktop_pixels(self):
+        self.gui.GetWindow.return_value = 18
+        self.gui.GetWindowRect.return_value = (15, 25, 60, 50)
+        with patch('PIL.ImageGrab.grab') as grab:
+            with self.assertRaisesRegex(TargetUnavailable, 'covered'):
+                self.target.capture()
+            grab.assert_not_called()
 
     def test_fresh_click_dispatches_one_balanced_batch(self):
         self.target.dispatch(self.frame, InputAction('click', (10, 10)))

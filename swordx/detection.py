@@ -45,6 +45,24 @@ class Viewport:
             raise ValueError('Window client size changed; restore the recorded size before running')
         return frame
 
+    def prepare_live(self, frame: np.ndarray) -> np.ndarray:
+        """Use stable workflow-relative coordinates at different client sizes.
+
+        Saved assets keep their original dimensions. Responsive UI reflow
+        still requires suitable recognition rules, not blind coordinate input.
+        """
+        if self.kind != 'windows':
+            raise ValueError('Native frame preparation requires a Windows viewport')
+        if (not isinstance(frame, np.ndarray) or frame.ndim != 3 or
+                frame.shape[2] != 3 or frame.dtype != np.uint8 or not frame.size or
+                frame.shape[0] * frame.shape[1] > 16_000_000):
+            raise ValueError('Invalid native client image')
+        if frame.shape[:2] == (self.size[1], self.size[0]):
+            return frame
+        interpolation = (cv2.INTER_AREA if frame.shape[0] >= self.size[1]
+                         and frame.shape[1] >= self.size[0] else cv2.INTER_LINEAR)
+        return cv2.resize(frame, self.size, interpolation=interpolation)
+
 
 @dataclass(frozen=True)
 class Observation:

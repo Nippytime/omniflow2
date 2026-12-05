@@ -97,15 +97,31 @@ class NativeWorkflowTests(unittest.TestCase):
         runner.step(6)
         self.assertEqual([a.key for _, a in self.window.actions], [65, 65])
 
-    def test_native_resize_and_cross_backend_rejected(self):
+    def test_native_resize_maps_recognized_point_and_reconfirms(self):
         self.record({'kind': 'tap', 'point': [830, 320]})
         with self.assertRaises(WorkflowError):
             OmniRunner(self.window, self.folder, '')
         runner = OmniRunner(self.device, self.folder, '')
-        self.window.image = self.image[:, :800]
-        with self.assertRaises(ADBError):
-            runner.step(1)
+        runner.step(1)
+        # Same content at a different resolution: confirmation must restart,
+        # then click the scaled physical point rather than the recorded pixels.
+        self.window.image = self.image.repeat(2, axis=0).repeat(2, axis=1)
+        runner.step(2)
         self.assertFalse(self.window.actions)
+        runner.step(3)
+        self.assertEqual(self.window.actions[0][1].point, (1660, 640))
+        self.window.image = np.zeros((650, 800, 3), np.uint8)
+        runner.step(4)
+        runner.step(5)
+        self.assertEqual(len(self.window.actions), 1)
+
+    def test_native_nonuniform_scale_uses_both_dimensions(self):
+        self.record({'kind': 'tap', 'point': [830, 320]})
+        self.window.image = self.image.repeat(2, axis=1)
+        runner = OmniRunner(self.device, self.folder, '')
+        runner.step(1)
+        runner.step(2)
+        self.assertEqual(self.window.actions[0][1].point, (1660, 320))
 
     def test_adapter_cannot_reuse_failed_capture(self):
         self.device.screenshot()

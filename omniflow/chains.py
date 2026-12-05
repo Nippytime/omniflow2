@@ -309,7 +309,7 @@ class ChainedRunner:
                     raw.shape[2] != 3 or raw.dtype != np.uint8 or not raw.size):
                 raise ADBError('Chain trigger screenshot was empty or unreadable')
             viewport = self.detectors[0].viewport
-            frame = viewport.require_native(raw) if viewport.kind == 'windows' else normalize(raw)
+            frame = viewport.prepare_live(raw) if viewport.kind == 'windows' else normalize(raw)
             if frame.shape != (viewport.size[1], viewport.size[0], 3):
                 raise ADBError('Chain trigger frame normalization failed')
             age = time.monotonic() - started

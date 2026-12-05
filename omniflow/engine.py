@@ -170,7 +170,7 @@ def preview_condition_details(frame: np.ndarray, conditions: list[dict], *, view
 
 def _prepare_frame(frame: np.ndarray, viewport: Viewport) -> np.ndarray:
     if viewport.kind == 'windows':
-        return viewport.require_native(frame)
+        return viewport.prepare_live(frame)
     return frame if frame.shape == (SIZE[1], SIZE[0], 3) else normalize(frame)
 
 
@@ -975,7 +975,7 @@ class OmniRunner:
                     raw.shape[2] != 3 or raw.dtype != np.uint8 or not raw.size):
                 raise ADBError('ADB screenshot was empty or unreadable')
             try:
-                frame = (self.viewport.require_native(raw) if self.viewport.kind == 'windows'
+                frame = (self.viewport.prepare_live(raw) if self.viewport.kind == 'windows'
                          else normalize(raw))
             except (cv2.error, ValueError) as exc:
                 raise ADBError(f'ADB screenshot normalization failed: {exc}') from exc
