@@ -661,7 +661,8 @@ class ActionMapDialog(QDialog):
             painter.end()
         self.screen = QLabel()
         self.screen.setPixmap(self.annotated.scaled(
-            405, 720, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            640 if viewport.kind == 'windows' else 405, 720,
+            Qt.KeepAspectRatio, Qt.SmoothTransformation))
         layout.addWidget(self.screen)
         sidebar = QVBoxLayout()
         self.intro = QLabel(

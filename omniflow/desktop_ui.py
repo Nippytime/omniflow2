@@ -13,19 +13,16 @@ import cv2
 from PySide6.QtCore import QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
-    QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel,
-    QLineEdit, QListWidget, QMessageBox, QPushButton, QSpinBox, QVBoxLayout,
+    QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton, QVBoxLayout,
     QFrame, QSplitter, QTabWidget, QWidget, QTableWidget, QTableWidgetItem,
     QPlainTextEdit)
 
 from swordx.detection import Viewport
 from swordx.stats import SessionStats, format_duration
-from swordx.workflows import BUILTIN, create_workflow, list_workflows, record_step
+from swordx.workflows import BUILTIN, create_workflow, list_workflows
 from .chains import ChainedRunner, read_chains, validate_plan
 from .chains_ui import ChainLibraryDialog
-from .engine import OmniRunner, validate_action, validate_condition
-from .studio import RuleEditor, ZoneCaptureDialog
-from .visual import condition_summary
+from .engine import OmniRunner, InputPaused
 from .windows_target import WindowsDevice, WindowsTarget, list_windows
 
 
@@ -53,113 +50,6 @@ def button(text, callback):
     item = QPushButton(text)
     item.clicked.connect(callback)
     return item
-
-
-from .native_actions import NativeActionDialog
-
-
-class NativeStateDialog(QDialog):
-    """Create a screenshot state without duplicating the recognition engine."""
-    def __init__(self, folder, frame, viewport, parent=None):
-        super().__init__(parent)
-        self.folder, self.frame, self.viewport = folder, frame, viewport
-        self.box = self.search = None
-        self.conditions, self.actions = [], []
-        self.setWindowTitle('Record Windows state')
-        self.resize(620, 520)
-        layout = QVBoxLayout(self)
-        form = QFormLayout()
-        self.name = QLineEdit()
-        form.addRow('State name', self.name)
-        self.image = button('Draw reference image', self._image)
-        form.addRow('Reference image (optional with rules)', self.image)
-        self.moving = QCheckBox('Find image anywhere in the search region')
-        form.addRow(self.moving)
-        form.addRow('Search area', button('Choose area (default: entire window)', self._search))
-        self.passive = QCheckBox('WAIT / completed screen — no input')
-        form.addRow(self.passive)
-        self.end = QCheckBox('Count completed run when leaving this state')
-        form.addRow(self.end)
-        layout.addLayout(form)
-        for label, name, add in [('Conditions (all must match)', 'conditions', self._rule),
-                                 ('Actions (in order)', 'actions', self._action)]:
-            layout.addWidget(QLabel(label))
-            widget = QListWidget()
-            setattr(self, name+'_list', widget)
-            layout.addWidget(widget)
-            row = QHBoxLayout()
-            row.addWidget(button('Add', add))
-            row.addWidget(button('Remove selected', lambda checked=False, n=name: self._remove(n)))
-            layout.addLayout(row)
-        controls = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        controls.accepted.connect(self.accept)
-        controls.rejected.connect(self.reject)
-        layout.addWidget(controls)
-
-    def _pick(self, initial=None):
-        dialog = ZoneCaptureDialog(self.frame, 'region', initial=initial,
-                                   parent=self, viewport=self.viewport)
-        return dialog.result_selection() if dialog.exec() == QDialog.Accepted else None
-
-    def _image(self):
-        region = self._pick(self.box)
-        if region is not None:
-            self.box = region
-            self.image.setText('Reference selected — change')
-
-    def _search(self):
-        region = self._pick(self.search)
-        if region is not None:
-            self.search = region
-            self.moving.setChecked(True)
-
-    def _rule(self):
-        dialog = RuleEditor(frame=self.frame, parent=self, viewport=self.viewport)
-        if dialog.exec() == QDialog.Accepted:
-            rule = dialog.result_rule()
-            self.conditions.append(rule)
-            self.conditions_list.addItem(condition_summary(rule))
-
-    def _action(self):
-        dialog = NativeActionDialog(self.frame, self.viewport, self)
-        if dialog.exec() == QDialog.Accepted:
-            action = dialog.result_action()
-            self.actions.append(action)
-            self.actions_list.addItem(action['kind'] + (' · repeat' if 'repeat' in action else ''))
-
-    def _remove(self, name):
-        widget = getattr(self, name+'_list')
-        row = widget.currentRow()
-        if row >= 0:
-            getattr(self, name).pop(row)
-            widget.takeItem(row)
-
-    def accept(self):
-        try:
-            if self.box is None and not self.conditions:
-                raise ValueError('Select an image or add a recognition condition')
-            if self.passive.isChecked() and self.actions:
-                raise ValueError('Remove actions from a WAIT state')
-            if not self.passive.isChecked() and not self.actions:
-                raise ValueError('Add an action or mark this as WAIT')
-            for rule in self.conditions:
-                validate_condition(rule, self.viewport.size)
-            for action in self.actions:
-                validate_action(action, self.viewport)
-            search = None
-            if self.moving.isChecked():
-                if self.box is None:
-                    raise ValueError('Moving recognition needs a reference image')
-                search = self.search or [0, 0, *self.viewport.size]
-            record_step(self.folder, self.name.text(), self.frame,
-                        [tuple(self.box)] if self.box else [],
-                        action_chain=self.actions, conditions=self.conditions,
-                        condition_only=self.box is None, search_rect=search,
-                        passive=self.passive.isChecked(), end=self.end.isChecked())
-        except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, 'Cannot save state', str(exc))
-            return
-        super().accept()
 
 
 class NativeWorker(QThread):
@@ -223,7 +113,6 @@ class NativeWorker(QThread):
                     runner.resume_after_pause(now)
                     previous = None
                     was_paused = False
-                from .engine import InputPaused
                 try:
                     runner.step(now)
                 except InputPaused:
@@ -247,7 +136,6 @@ class DesktopWindow(QDialog):
         super().__init__()
         self.root = desktop_root()
         self.worker = None
-        self.last_stats = None
         self._displayed_frame = None
         self.setWindowTitle('OmniFlow 2 · Windows Automation')
         self.resize(1390, 870)

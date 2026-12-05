@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 QtWidgets = pytest.importorskip('PySide6.QtWidgets')
-from omniflow.desktop_ui import NativeActionDialog, NativeStateDialog
+from omniflow.native_actions import NativeActionDialog
+from omniflow.studio import OmniStudio
 from omniflow.studio import ZoneCaptureDialog
 from omniflow.engine import OmniDetector
 from swordx.detection import Viewport
@@ -44,16 +45,17 @@ def test_native_state_save_and_detect(app, tmp_path, monkeypatch):
     frame[300:340, 800:860] = np.random.default_rng(12).integers(
         20, 235, (40, 60, 3), np.uint8)
     folder = create_workflow('Native', tmp_path, viewport=viewport)
-    dialog = NativeStateDialog(folder, frame, viewport)
-    dialog.name.setText('Ready')
-    dialog.box = [800, 300, 860, 340]
-    dialog.actions = [{'kind': 'tap', 'point': [830, 320]}]
+    dialog = OmniStudio('', 'Native', base=tmp_path, native_capture=lambda: frame)
+    dialog._capture()
+    dialog.step_name.setText('Ready')
+    dialog.canvas.boxes[0] = (800, 300, 860, 340)
+    dialog.extra_chain = [{'kind': 'tap', 'point': [830, 320]}]
 
     def fail(*args):
         pytest.fail(str(args[-1]))
 
     monkeypatch.setattr(QtWidgets.QMessageBox, 'warning', fail)
-    dialog.accept()
-    assert dialog.result() == QtWidgets.QDialog.Accepted
+    dialog._save()
+    assert dialog.editing_key is not None
     assert OmniDetector(folder).detect(frame).label == 'Ready'
     dialog.close()
