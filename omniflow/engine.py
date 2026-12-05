@@ -650,10 +650,10 @@ def validate_action(action: dict, viewport=Viewport()) -> str:
             if set(action) - allowed:
                 raise WorkflowError('Tap matched image does not accept fixed coordinates')
         elif kind in ('tap', 'double_tap'):
-            _target(action['point'], size)
+            _target(action['point'], size, size=size)
         elif kind in ('hold', 'drag', 'swipe'):
-            _target(action.get('start', action.get('point')), size)
-            _target(action.get('end', action.get('point')), size)
+            _target(action.get('start', action.get('point')), size, size=size)
+            _target(action.get('end', action.get('point')), size, size=size)
             duration = action.get('duration_ms', 650)
             if type(duration) is not int or not 50 <= duration <= 10000:
                 raise WorkflowError('Gesture duration must be a whole number from 50–10000 ms')
@@ -666,7 +666,7 @@ def validate_action(action: dict, viewport=Viewport()) -> str:
         elif kind in ('text', 'field_text'):
             android_text_argument(action.get('text', ''))
             if kind == 'field_text':
-                _target(action['point'], size)
+                _target(action['point'], size, size=size)
         elif kind == 'wait':
             seconds = action.get('seconds', 0)
             if type(seconds) not in (int, float) or not math.isfinite(seconds) or not 0 <= seconds <= 86400:
@@ -1143,7 +1143,8 @@ class OmniRunner:
             if self._repeat_budget is None:
                 self._repeat_budget = RepeatBudget.start(step['repeat'], now)
             budget = self._repeat_budget
-        observed_at = now + max(0.0, time.monotonic() - capture_started)
+        observed_at = (now + max(0.0, time.monotonic() - capture_started)
+                       if budget is not None else now)
         if budget is not None and budget.finished(observed_at):
             self.chain_index += 1
             self._repeat_budget = None
