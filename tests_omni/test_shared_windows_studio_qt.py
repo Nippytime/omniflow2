@@ -100,3 +100,35 @@ def test_create_empty_workflow_enables_recording_controls(app, tmp_path, monkeyp
         assert studio.step_name.isEnabled()
     finally:
         studio.close()
+
+
+
+def test_live_preview_is_separate_and_capture_maps_resized_client(app, tmp_path, monkeypatch):
+    original = np.full((325, 600, 3), 25, np.uint8)
+    original[100:150, 200:260] = 150
+    current = [original]
+    folder = create_workflow('Live workflow', tmp_path, viewport=Viewport('windows', (600, 325)))
+    studio = OmniStudio('', 'Live workflow', base=tmp_path, native_capture=lambda: current[0])
+    try:
+        studio._capture()
+        studio.canvas.boxes[0] = (200, 100, 260, 150)
+        before = studio.canvas.frame.copy()
+        current[0] = original.repeat(2, axis=0).repeat(2, axis=1)
+        current[0][40:60, 80:100] = 225
+        studio.show()
+        studio.live_capture.setChecked(True)
+        assert studio.live_timer.isActive()
+        assert studio.live_preview.pixmap() is not None
+        np.testing.assert_array_equal(studio.canvas.frame, before)
+        studio.capture_button.click()
+        assert not studio.live_timer.isActive()
+        assert studio.canvas.frame.shape == original.shape
+        assert studio.canvas.frame[25, 45, 0] == 225
+        studio._schedule_capture()
+        assert studio.delayed_capture.isActive()
+        studio._new_state(confirm=False)
+        assert not studio.delayed_capture.isActive()
+    finally:
+        monkeypatch.setattr(QtWidgets.QMessageBox, 'question',
+                            lambda *args, **kwargs: QtWidgets.QMessageBox.Yes)
+        studio.close()

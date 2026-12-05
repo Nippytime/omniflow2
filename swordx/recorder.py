@@ -7,7 +7,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, Qt, Signal, QTimer
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QGridLayout,
@@ -337,7 +337,8 @@ class RecorderDialog(QDialog):
         self._build()
         self._refresh_workflows()
         if self.native_capture is not None:
-            self.capture_button.setText('Capture / replace application screen')
+            self.capture_button.setText('Capture current application screen')
+            self.capture_button.setToolTip('Capture the visible client area. Use delayed capture when Studio covers it.')
             self.canvas.setMinimumSize(420, 300)
             self.resize(1390, 870)
             for index in (1, 4):
@@ -366,6 +367,30 @@ class RecorderDialog(QDialog):
         canvas_column.addWidget(canvas_title)
         self.canvas = CaptureCanvas()
         canvas_column.addWidget(self.canvas, 1)
+        if self.native_capture is not None:
+            live_row = QHBoxLayout()
+            self.live_capture = QCheckBox('Live application preview')
+            self.live_capture.toggled.connect(self._toggle_live_capture)
+            live_row.addWidget(self.live_capture)
+            self.delayed_button = QPushButton('Capture in 3 seconds')
+            self.delayed_button.clicked.connect(self._schedule_capture)
+            live_row.addWidget(self.delayed_button)
+            canvas_column.addLayout(live_row)
+            self.live_preview = QLabel('Waiting for a visible application')
+            self.live_preview.setAlignment(Qt.AlignCenter)
+            self.live_preview.setMinimumSize(420, 300)
+            self.live_preview.hide()
+            canvas_column.addWidget(self.live_preview, 1)
+            self.live_status = QLabel('Keep the application visible. Use delayed capture if Studio covers it.')
+            self.live_status.setWordWrap(True)
+            self.live_status.setObjectName('hint')
+            canvas_column.addWidget(self.live_status)
+            self.live_timer = QTimer(self)
+            self.live_timer.setInterval(150)
+            self.live_timer.timeout.connect(self._refresh_live_capture)
+            self.delayed_capture = QTimer(self)
+            self.delayed_capture.setSingleShot(True)
+            self.delayed_capture.timeout.connect(self._capture)
         canvas_legend = QLabel('GREEN  Detection regions     GOLD  Taps / swipes     RED  Wait states\n'
                                'Left-click to draw or place  ·  Right-click to remove')
         canvas_legend.setObjectName('hint')
@@ -583,6 +608,8 @@ class RecorderDialog(QDialog):
         self.new_state_button.setEnabled(has_workflow)
         self.delete_button.setEnabled(editing)
         self.capture_button.setEnabled(capture)
+        if self.native_capture is not None:
+            self.delayed_button.setEnabled(capture)
         self.steps.setEnabled(has_workflow)
         self.step_name.setEnabled(has_workflow)
         self.tabs.setEnabled(has_workflow)
@@ -783,6 +810,9 @@ class RecorderDialog(QDialog):
     def _new_state(self, _checked=False, *, confirm=True):
         if confirm and not self._confirm_discard():
             return
+        if self.native_capture is not None:
+            self.delayed_capture.stop()
+            self.live_capture.setChecked(False)
         self._loading = True
         try:
             self.steps.blockSignals(True)
@@ -843,6 +873,9 @@ class RecorderDialog(QDialog):
         if not self._confirm_discard():
             self._restore_step_selection(_previous)
             return
+        if self.native_capture is not None:
+            self.delayed_capture.stop()
+            self.live_capture.setChecked(False)
         self._loading = True
         try:
             self.editing_key = key
@@ -868,13 +901,64 @@ class RecorderDialog(QDialog):
         self._progress()
         self._update_controls()
 
+    def _toggle_live_capture(self, enabled):
+        if enabled:
+            self.canvas.hide()
+            self.live_preview.show()
+            self.live_timer.start()
+            self._refresh_live_capture()
+        else:
+            self.live_timer.stop()
+            self.live_preview.hide()
+            self.canvas.show()
+            self.live_status.setText('Frozen draft. Capture current screen to refresh the editable image.')
+
+    def _refresh_live_capture(self):
+        # Preview never replaces the saved/draft image or selected marks.
+        if not self.isVisible():
+            return
+        try:
+            raw = self.native_capture()
+            rgb = cv2.cvtColor(raw, cv2.COLOR_BGR2RGB)
+            pixmap = QPixmap.fromImage(QImage(
+                rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format_RGB888))
+            self.live_preview.setPixmap(pixmap.scaled(
+                self.live_preview.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self.live_status.setText(
+                f'LIVE · {raw.shape[1]} × {raw.shape[0]} client pixels · '
+                'Capture current screen to freeze and edit')
+        except (OSError, ValueError, RuntimeError, cv2.error) as exc:
+            self.live_preview.clear()
+            self.live_preview.setText('Live capture unavailable')
+            self.live_status.setText(str(exc))
+
+    def _schedule_capture(self):
+        if self._folder() is None:
+            return
+        self.live_capture.setChecked(False)
+        self.live_status.setText('Capture in 3 seconds — switch to the target application now.')
+        self.delayed_capture.start(3000)
+
     def _capture(self):
+        if self.native_capture is not None:
+            self._last_native_capture_failed = True
+            self.delayed_capture.stop()
+            self.live_capture.setChecked(False)
+            if self._folder() is None:
+                return
         if not self.serial and self.native_capture is None:
             QMessageBox.information(self, 'Device', 'Select a MuMu device in the main window first.')
             return
         try:
-            frame = (self.viewport.require_native(self.native_capture())
-                     if self.native_capture is not None else normalize(ADB(serial=self.serial).screenshot()))
+            if self.native_capture is not None:
+                raw = self.native_capture()
+                frame = self.viewport.prepare_live(raw)
+                self._last_native_capture_failed = False
+                self.live_status.setText(
+                    f'Captured fresh {raw.shape[1]} × {raw.shape[0]} client pixels · '
+                    f'workflow coordinates {self.viewport.size[0]} × {self.viewport.size[1]}')
+            else:
+                frame = normalize(ADB(serial=self.serial).screenshot())
             if self.editing_key:
                 self.canvas.replace_frame(frame)
             else:

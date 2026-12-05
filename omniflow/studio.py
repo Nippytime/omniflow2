@@ -701,7 +701,8 @@ class ActionMapDialog(QDialog):
 class OmniStudio(RecorderDialog):
     def __init__(self, serial='', selected_workflow='', parent=None, base=None, *, native_capture=None):
         super().__init__(serial, selected_workflow, parent, base=base, native_capture=native_capture)
-        self.setWindowTitle('OmniFlow · Visual Workflow Studio')
+        self.setWindowTitle('OmniFlow 2 · Visual Workflow Studio' if native_capture is not None
+                            else 'OmniFlow · Visual Workflow Studio')
         self.import_screenshot_button = QPushButton('Load screenshot from file…')
         self.import_screenshot_button.setObjectName('subtle')
         self.import_screenshot_button.setToolTip(
@@ -1585,16 +1586,20 @@ class OmniStudio(RecorderDialog):
         self._update_selection_buttons('action')
 
     def _editor_frame(self):
-        """Prefer the loaded capture; use the selected emulator if necessary."""
+        """Prefer the frozen editable capture; use the selected target if needed."""
+        if self.native_capture is not None and self.live_capture.isChecked():
+            self._capture()
+            if self._last_native_capture_failed:
+                return None
         if self.canvas.frame is not None and not self.needs_recapture:
             return self.canvas.frame
         if self.serial or self.native_capture is not None:
             from .devices import Device
             try:
-                image = (self.viewport.require_native(self.native_capture()) if self.native_capture is not None
+                image = (self.viewport.prepare_live(self.native_capture()) if self.native_capture is not None
                          else require_frame(Device(serial=self.serial).screenshot()))
             except Exception as exc:
-                QMessageBox.warning(self, 'Capture game screen', f'Could not capture MuMu: {exc}')
+                QMessageBox.warning(self, 'Capture screen', f'Could not capture selected target: {exc}')
                 return None
             # Legacy states can have template/gesture overlays but no saved
             # full-screen capture. Keep those edits while refreshing the image.
@@ -2153,7 +2158,7 @@ class OmniStudio(RecorderDialog):
             # Check nonwinning states too, before asking MuMu for a frame.
             validate_saved_action_chains(detector.manifest)
             if self.native_capture is not None:
-                screenshot=self.viewport.require_native(self.native_capture())
+                screenshot=self.viewport.prepare_live(self.native_capture())
             elif self.serial:
                 screenshot=Device(serial=self.serial).screenshot()
             elif self.canvas.frame is not None:
