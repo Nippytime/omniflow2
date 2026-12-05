@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.sqlite3
+*.log
+.DS_Store
+/hardware-evidence/
+/.venv-windows/
+/.venv-windows-broken-*/
