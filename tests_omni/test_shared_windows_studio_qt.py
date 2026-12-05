@@ -51,3 +51,52 @@ def test_original_studio_native_capture_edit_save_reopen(app, tmp_path, monkeypa
     assert editor.result_action()['button'] == 'right'
     editor.close()
     studio.close()
+
+
+
+def test_create_empty_workflow_enables_recording_controls(app, tmp_path, monkeypatch):
+    """Regression: an empty draft may emit no Qt change signals on selection."""
+    frame = np.full((650, 1200, 3), 25, np.uint8)
+    frame[300:340, 800:860] = 100
+    studio = OmniStudio('', '', base=tmp_path, native_capture=lambda: frame)
+    try:
+        assert studio._folder() is None
+        assert not studio.new_state_button.isEnabled()
+        assert not studio.capture_button.isEnabled()
+        assert not studio.step_name.isEnabled()
+        monkeypatch.setattr(QtWidgets.QInputDialog, 'getText',
+                            lambda *args, **kwargs: ('New desktop workflow', True))
+        monkeypatch.setattr(QtWidgets.QMessageBox, 'warning',
+                            lambda *args: pytest.fail(str(args[-1])))
+        studio._new_workflow()
+        assert studio.workflows.currentText() == 'New desktop workflow'
+        assert studio._folder() is not None
+        assert studio.steps.count() == 0
+        assert not studio._dirty
+        for control in (studio.new_state_button, studio.capture_button,
+                        studio.step_name, studio.import_screenshot_button,
+                        studio.tabs, studio.done_button):
+            assert control.isEnabled(), control.objectName()
+        assert not studio.delete_button.isEnabled()
+        assert not studio.save.isEnabled()
+        studio.new_state_button.click()
+        studio.capture_button.click()
+        assert studio.canvas.frame.shape == frame.shape
+        studio.step_name.setText('First screen')
+        assert studio.save.isEnabled()
+        # Clearing the draft must also restore the correct save/delete state.
+        monkeypatch.setattr(QtWidgets.QMessageBox, 'question',
+                            lambda *args, **kwargs: QtWidgets.QMessageBox.Yes)
+        studio.new_state_button.click()
+        assert studio.new_state_button.isEnabled()
+        assert studio.capture_button.isEnabled()
+        assert not studio.save.isEnabled()
+        studio.workflows.setCurrentIndex(0)
+        assert studio._folder() is None
+        assert not studio.capture_button.isEnabled()
+        assert not studio.step_name.isEnabled()
+        studio.workflows.setCurrentIndex(1)
+        assert studio.capture_button.isEnabled()
+        assert studio.step_name.isEnabled()
+    finally:
+        studio.close()

@@ -686,11 +686,11 @@ class RecorderDialog(QDialog):
                     except (OSError, ValueError, TypeError):
                         continue
                 self.workflows.addItem(name, str(folder))
-        self.workflows.blockSignals(False)
         index = self.workflows.findText(keep)
         self.workflows.setCurrentIndex(max(0, index))
+        self.workflows.blockSignals(False)
+        # Populate and select under blocked signals, then load exactly once.
         self._load_steps()
-        self.duplicate.setEnabled(self._folder() is not None)
 
     def _folder(self) -> Path | None:
         path = self.workflows.currentData()
@@ -812,6 +812,9 @@ class RecorderDialog(QDialog):
         self._dirty = False
         self.save_status.setText('New state — capture a screen to begin.')
         self._progress()
+        # Resetting an already empty editor may emit no field-change signals.
+        # Derive enabled controls from the final selected workflow and draft.
+        self._update_controls()
 
     def _restore_step_selection(self, previous):
         """Keep highlighted state aligned with the editor after a failed switch."""
@@ -863,6 +866,7 @@ class RecorderDialog(QDialog):
         self._dirty = False
         self.save_status.setText('Select any setting and click Save State to apply.')
         self._progress()
+        self._update_controls()
 
     def _capture(self):
         if not self.serial and self.native_capture is None:
