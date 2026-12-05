@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from .config import data_dir
-from .detection import SIZE
+from .detection import SIZE, Viewport
 
 BUILTIN = 'Built-in dungeon'
 
@@ -47,7 +47,8 @@ def _write_manifest(path: Path, content: dict) -> None:
         temp.unlink(missing_ok=True)
 
 
-def create_workflow(name: str, base: Path | None = None) -> Path:
+def create_workflow(name: str, base: Path | None = None, *,
+                    viewport: Viewport | None = None) -> Path:
     name = name.strip()
     if not (1 <= len(name) <= 48) or any(ch in name for ch in '\\/:*?"<>|\r\n'):
         raise ValueError('Enter a workflow name up to 48 characters')
@@ -57,8 +58,10 @@ def create_workflow(name: str, base: Path | None = None) -> Path:
     path.mkdir()
     (path / 'anchors').mkdir()
     (path / 'captures').mkdir()
-    _write_manifest(path / 'manifest.json', {'name': name, 'threshold': .82,
-                   'states': {}, 'actions': {}, 'order': []})
+    manifest = {'name': name, 'threshold': .82, 'states': {}, 'actions': {}, 'order': []}
+    if viewport is not None:
+        manifest['viewport'] = viewport.metadata()
+    _write_manifest(path / 'manifest.json', manifest)
     return path
 
 
@@ -137,11 +140,11 @@ def _prune_old_images(images: list[Path]) -> None:
             logging.warning('Could not remove unused workflow image: %s', exc)
 
 
-def _saved_point(point, description: str) -> tuple[int, int]:
+def _saved_point(point, description: str, size=SIZE) -> tuple[int, int]:
     """Validate imported touch coordinates before a saved state enters the editor."""
     if (not isinstance(point, (list, tuple)) or len(point) != 2 or
             any(type(value) is not int for value in point) or
-            not (0 <= point[0] < SIZE[0] and 0 <= point[1] < SIZE[1])):
+            not (0 <= point[0] < size[0] and 0 <= point[1] < size[1])):
         raise ValueError(f'Invalid saved {description} point')
     return tuple(point)
 
@@ -168,6 +171,7 @@ def load_step(folder: Path, key: str) -> tuple[dict, list[tuple[int, int, int, i
     """Load editable region/gesture pairs and saved screenshot (if available)."""
     folder = Path(folder)
     content = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
+    size = Viewport.from_manifest(content).size
     saved_action = content['actions'][key]
     if not isinstance(saved_action, dict):
         raise ValueError('Invalid saved state action')
@@ -186,7 +190,7 @@ def load_step(folder: Path, key: str) -> tuple[dict, list[tuple[int, int, int, i
                 any(type(value) is not int for value in rect)):
             raise ValueError(f'Invalid saved template {index} region')
         x1, y1, x2, y2 = rect
-        if not (0 <= x1 < x2 <= SIZE[0] and 0 <= y1 < y2 <= SIZE[1]):
+        if not (0 <= x1 < x2 <= size[0] and 0 <= y1 < y2 <= size[1]):
             raise ValueError(f'Invalid saved template {index} region')
         boxes.append(tuple(rect))
         anchors.append(_safe_saved_image(folder, 'anchors', probe.get('file')))
@@ -203,10 +207,10 @@ def load_step(folder: Path, key: str) -> tuple[dict, list[tuple[int, int, int, i
             if not isinstance(gesture, dict):
                 raise ValueError(f'Invalid saved {description}')
             if gesture.get('kind') == 'tap':
-                taps.append(_saved_point(gesture.get('point'), description))
+                taps.append(_saved_point(gesture.get('point'), description, size))
             elif gesture.get('kind') == 'drag':
-                _saved_point(gesture.get('start'), f'{description} start')
-                _saved_point(gesture.get('end'), f'{description} end')
+                _saved_point(gesture.get('start'), f'{description} start', size)
+                _saved_point(gesture.get('end'), f'{description} end', size)
                 duration = gesture.get('duration_ms')
                 if type(duration) is not int or not 100 <= duration <= 10000:
                     raise ValueError(f'Invalid saved {description} duration')
@@ -217,10 +221,10 @@ def load_step(folder: Path, key: str) -> tuple[dict, list[tuple[int, int, int, i
         saved_taps = action.get('taps', [])
         if not isinstance(saved_taps, list):
             raise ValueError('Invalid saved tap list')
-        taps = [_saved_point(tap, 'tap') if tap is not None else None
+        taps = [_saved_point(tap, 'tap', size) if tap is not None else None
                 for tap in saved_taps]
     if not taps and not action.get('passive') and not action.get('action_chain'):  # v1.1 compatibility.
-        taps = [_saved_point(action.get('tap'), 'legacy tap')] + [None] * (len(boxes) - 1)
+        taps = [_saved_point(action.get('tap'), 'legacy tap', size)] + [None] * (len(boxes) - 1)
     frame = None
     if capture_path and capture_path.is_file():
         try:
@@ -229,12 +233,12 @@ def load_step(folder: Path, key: str) -> tuple[dict, list[tuple[int, int, int, i
             raise ValueError('Saved screenshot is unreadable; recapture this state') from exc
         if frame is None:
             raise ValueError('Saved screenshot is unreadable; recapture this state')
-        if frame.dtype != np.uint8 or frame.shape != (SIZE[1], SIZE[0], 3):
-            raise ValueError('Saved screenshot must be a normalized 540×960 color image')
+        if frame.dtype != np.uint8 or frame.shape != (size[1], size[0], 3):
+            raise ValueError('Saved screenshot does not match the workflow viewport')
     if frame is None:
         # Legacy/missing full-screen captures can still be edited through a
         # reconstructed preview, but must be recaptured before visual edits.
-        frame = np.full((SIZE[1], SIZE[0], 3), 28, dtype=np.uint8)
+        frame = np.full((size[1], size[0], 3), 28, dtype=np.uint8)
         for (x1, y1, x2, y2), anchor in zip(boxes, anchors):
             crop = cv2.imread(str(anchor))
             if crop is not None:
@@ -308,7 +312,7 @@ def _validate_priority(value: float | None) -> None:
         raise ValueError('State priority must be a finite number')
 
 
-def _validate_search_rect(search_rect, probes) -> None:
+def _validate_search_rect(search_rect, probes, size=SIZE) -> None:
     """Validate a search ROI without touching saved assets or game screens."""
     if search_rect is None:
         return
@@ -316,7 +320,7 @@ def _validate_search_rect(search_rect, probes) -> None:
             any(type(value) is not int for value in search_rect)):
         raise ValueError('Image search area needs four integer coordinates')
     x1, y1, x2, y2 = search_rect
-    if not (0 <= x1 < x2 <= SIZE[0] and 0 <= y1 < y2 <= SIZE[1]):
+    if not (0 <= x1 < x2 <= size[0] and 0 <= y1 < y2 <= size[1]):
         raise ValueError('Image search area must be inside the screen')
     if not probes:
         raise ValueError('Moving-image search needs at least one recorded image')
@@ -358,7 +362,8 @@ def update_step_settings(folder: Path, key: str, label: str, *, end: bool,
     chain = studio['action_chain'] if studio is not None else action.get('action_chain')
     if studio is not None:
         if 'search_rect' in studio:
-            _validate_search_rect(studio['search_rect'], content['states'][key])
+            _validate_search_rect(studio['search_rect'], content['states'][key],
+                                  Viewport.from_manifest(content).size)
             if studio['search_rect'] is not None and studio['skip_template']:
                 raise ValueError('Moving-image search cannot ignore the image template')
             if (any(step.get('kind') == 'tap_match'
@@ -434,7 +439,7 @@ def update_step_settings(folder: Path, key: str, label: str, *, end: bool,
     _write_manifest(path, content)
 
 
-def validate_recorded_gesture(gesture: dict) -> None:
+def validate_recorded_gesture(gesture: dict, size=SIZE) -> None:
     """Validate the legacy tap/drag format accepted by the recorder."""
     if not isinstance(gesture, dict):
         raise ValueError('Gesture must be a tap or drag')
@@ -451,7 +456,7 @@ def validate_recorded_gesture(gesture: dict) -> None:
     for point in points:
         if (not isinstance(point, (tuple, list)) or len(point) != 2
                 or any(type(value) is not int for value in point)
-                or not (0 <= point[0] < SIZE[0] and 0 <= point[1] < SIZE[1])):
+                or not (0 <= point[0] < size[0] and 0 <= point[1] < size[1])):
             raise ValueError('Gesture position is outside the game screen')
 
 
@@ -476,14 +481,18 @@ def record_step(folder: Path, label: str, frame: np.ndarray,
     ``click`` and ``taps`` retain the v1.2 API for old workflow clients.
     Legacy two-anchor/one-tap states remain readable without conversion.
     """
+    folder = Path(folder)
+    manifest = folder / 'manifest.json'
+    content = json.loads(manifest.read_text(encoding='utf-8'))
+    size = Viewport.from_manifest(content).size
     _validate_pre_tap_delay(pre_tap_delay_seconds)
     _validate_retry(retry_mode, retry_interval_seconds)
     _validate_max_extra_taps(max_extra_taps)
     label = label.strip()
     if not 1 <= len(label) <= 48:
         raise ValueError('Give this state a name (1–48 characters)')
-    if frame is None or frame.shape[:2] != (SIZE[1], SIZE[0]):
-        raise ValueError('Screen capture must be normalized to 540×960')
+    if frame is None or frame.shape[:2] != (size[1], size[0]):
+        raise ValueError('Screen capture must match the workflow viewport')
     if not (0 <= len(boxes) <= 2 if condition_only else 1 <= len(boxes) <= 2):
         raise ValueError('Select one or two detection regions')
     if condition_only and not conditions:
@@ -492,7 +501,7 @@ def record_step(folder: Path, label: str, frame: np.ndarray,
         raise ValueError('Condition match mode must be all or any')
     _validate_image_threshold(image_threshold)
     _validate_priority(priority)
-    _validate_search_rect(search_rect, boxes)
+    _validate_search_rect(search_rect, boxes, size)
     if search_rect is not None and condition_only:
         raise ValueError('Moving-image search cannot ignore the image template')
     if (action_chain and any(step.get('kind') == 'tap_match'
@@ -514,7 +523,7 @@ def record_step(folder: Path, label: str, frame: np.ndarray,
         if not passive and not action_chain and len(gestures) != len(boxes):
             raise ValueError('Each detection region needs its own tap or drag')
         for gesture in gestures:
-            validate_recorded_gesture(gesture)
+            validate_recorded_gesture(gesture, size)
             taps.append(tuple(gesture['point']) if gesture['kind'] == 'tap'
                         else None)
         legacy_and = False
@@ -535,19 +544,17 @@ def record_step(folder: Path, label: str, frame: np.ndarray,
                         (gestures is None and any(tap is None for tap in taps))):
         raise ValueError('Each detection region needs its own tap target')
     for tap in taps:
-        if tap is not None and not (0 <= tap[0] < SIZE[0] and 0 <= tap[1] < SIZE[1]):
+        if tap is not None and not (0 <= tap[0] < size[0] and 0 <= tap[1] < size[1]):
             raise ValueError('Tap target is outside the game screen')
     for x1, y1, x2, y2 in boxes:
-        if not (0 <= x1 < x2 <= SIZE[0] and 0 <= y1 < y2 <= SIZE[1]):
+        if not (0 <= x1 < x2 <= size[0] and 0 <= y1 < y2 <= size[1]):
             raise ValueError('Invalid detection region')
         if x2-x1 < 18 or y2-y1 < 15:
             raise ValueError('Detection regions should be at least 18×15 pixels')
         roi = cv2.cvtColor(frame[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY)
         if float(np.std(roi)) < 12:
             raise ValueError('Detection region is too plain; choose distinctive artwork or text')
-    folder = Path(folder)
-    manifest = folder / 'manifest.json'
-    content = json.loads(manifest.read_text(encoding='utf-8'))
+
     if key is not None and (key not in content['states'] or key not in content['actions']):
         raise ValueError('Saved state no longer exists; reload the workflow')
     state_key = key or ('STEP_' + uuid4().hex[:12].upper())

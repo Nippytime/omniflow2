@@ -169,6 +169,10 @@ class ChainedRunner:
         # Fail before any screenshot/input if a referenced workflow is damaged.
         for row in plan.steps:
             detector = OmniDetector(workflows[row.workflow])
+            if self.detectors and detector.viewport != self.detectors[0].viewport:
+                raise WorkflowError('All workflows in a chain must share the same viewport')
+            if (detector.viewport.kind == 'windows') != (getattr_static(device, 'target_kind', None) == 'windows'):
+                raise WorkflowError('Chain viewport does not match selected target')
             validate_saved_action_chains(detector.manifest)
             probe = copy(detector)
             probe.actions = {row.trigger: detector.actions[row.trigger]}
@@ -304,8 +308,9 @@ class ChainedRunner:
             if (not isinstance(raw, np.ndarray) or raw.ndim != 3 or
                     raw.shape[2] != 3 or raw.dtype != np.uint8 or not raw.size):
                 raise ADBError('Chain trigger screenshot was empty or unreadable')
-            frame = normalize(raw)
-            if frame.shape != (SIZE[1], SIZE[0], 3):
+            viewport = self.detectors[0].viewport
+            frame = viewport.require_native(raw) if viewport.kind == 'windows' else normalize(raw)
+            if frame.shape != (viewport.size[1], viewport.size[0], 3):
                 raise ADBError('Chain trigger frame normalization failed')
             age = time.monotonic() - started
             if age > MAX_CAPTURE_AGE_SECONDS:

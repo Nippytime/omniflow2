@@ -14,6 +14,39 @@ BASE_TOP = 40
 
 
 @dataclass(frozen=True)
+class Viewport:
+    """Explicit native client pixels or the historical Android canvas."""
+    kind: str = 'android'
+    size: tuple[int, int] = SIZE
+
+    def __post_init__(self):
+        if (self.kind not in ('android', 'windows') or
+                not isinstance(self.size, tuple) or len(self.size) != 2 or
+                any(type(v) is not int or v <= 0 for v in self.size) or
+                self.size[0] * self.size[1] > 16_000_000 or
+                (self.kind == 'android' and self.size != SIZE)):
+            raise ValueError('Invalid workflow viewport')
+
+    @classmethod
+    def from_manifest(cls, manifest):
+        if 'viewport' not in manifest:
+            return cls()
+        value = manifest['viewport']
+        if (not isinstance(value, dict) or set(value) != {'kind', 'size'} or
+                not isinstance(value['size'], (list, tuple))):
+            raise ValueError('Invalid saved workflow viewport')
+        return cls(value['kind'], tuple(value['size']))
+
+    def metadata(self):
+        return {'kind': self.kind, 'size': list(self.size)}
+
+    def require_native(self, frame: np.ndarray) -> np.ndarray:
+        if frame.shape != (self.size[1], self.size[0], 3):
+            raise ValueError('Window client size changed; restore the recorded size before running')
+        return frame
+
+
+@dataclass(frozen=True)
 class Observation:
     state: str
     confidence: float
@@ -70,8 +103,8 @@ class ScreenDetector:
     def _match(frame: np.ndarray, anchor: Anchor) -> float:
         x1, y1, x2, y2 = anchor.rect
         margin = 10  # Small registration shift, never a full-screen scan.
-        search = frame[max(0, y1 - margin):min(SIZE[1], y2 + margin),
-                       max(0, x1 - margin):min(SIZE[0], x2 + margin)]
+        search = frame[max(0, y1 - margin):min(frame.shape[0], y2 + margin),
+                       max(0, x1 - margin):min(frame.shape[1], x2 + margin)]
         if search.shape[0] < anchor.gray.shape[0] or search.shape[1] < anchor.gray.shape[1]:
             return 0.0
         corr = cv2.matchTemplate(search, anchor.gray, cv2.TM_CCOEFF_NORMED)

@@ -19,7 +19,7 @@ import numpy as np
 
 from swordx.adb import ADBError
 from .devices import MAX_CAPTURE_AGE_SECONDS, android_text_argument
-from swordx.detection import SIZE, ScreenDetector, capture_crop_top, normalize
+from swordx.detection import SIZE, ScreenDetector, Viewport, capture_crop_top, normalize
 from .visual import MAX_SAVED_IMAGE_BYTES
 
 
@@ -79,7 +79,7 @@ def _rect(frame: np.ndarray, bounds: list[int]) -> np.ndarray:
     if len(bounds) != 4:
         raise WorkflowError('Detector rectangle must have four coordinates')
     x1, y1, x2, y2 = map(int, bounds)
-    if not 0 <= x1 < x2 <= SIZE[0] or not 0 <= y1 < y2 <= SIZE[1]:
+    if not 0 <= x1 < x2 <= frame.shape[1] or not 0 <= y1 < y2 <= frame.shape[0]:
         raise WorkflowError(f'Detector region is outside the normalized screen: {bounds}')
     return frame[y1:y2, x1:x2]
 
@@ -99,7 +99,7 @@ def validate_ocr_expression(text: str, regex: bool = False) -> str:
     return expression
 
 
-def validate_condition(condition: dict) -> None:
+def validate_condition(condition: dict, size=SIZE) -> None:
     """Check a saved or draft recognition rule without OCR, pixels or input."""
     if not isinstance(condition, dict):
         raise WorkflowError('Recognition condition must be an object')
@@ -108,12 +108,12 @@ def validate_condition(condition: dict) -> None:
         if flag in condition and type(condition[flag]) is not bool:
             raise WorkflowError(
                 f'Recognition {flag} must be true or false')
-    rect = condition.get('rect', [0, 0, *SIZE])
+    rect = condition.get('rect', [0, 0, *size])
     if (not isinstance(rect, (list, tuple)) or len(rect) != 4 or
             any(type(v) is not int for v in rect)):
         raise WorkflowError('Recognition zone must have four integer coordinates')
     x1, y1, x2, y2 = rect
-    if not (0 <= x1 < x2 <= SIZE[0] and 0 <= y1 < y2 <= SIZE[1]):
+    if not (0 <= x1 < x2 <= size[0] and 0 <= y1 < y2 <= size[1]):
         raise WorkflowError('Recognition zone is outside the normalized screen')
     if kind == 'ocr':
         mode = condition.get('text_match', 'contains')
@@ -135,7 +135,7 @@ def validate_condition(condition: dict) -> None:
             point = condition.get('point')
             if (not isinstance(point, (list, tuple)) or len(point) != 2 or
                     any(type(v) is not int for v in point) or
-                    not (0 <= point[0] < SIZE[0] and 0 <= point[1] < SIZE[1])):
+                    not (0 <= point[0] < size[0] and 0 <= point[1] < size[1])):
                 raise WorkflowError('Selected pixel is outside the normalized screen')
             if not (x1 <= point[0] < x2 and y1 <= point[1] < y2):
                 raise WorkflowError('Selected pixel must lie inside its recognition zone')
@@ -143,12 +143,12 @@ def validate_condition(condition: dict) -> None:
         raise WorkflowError(f'Unknown detector type: {kind}')
 
 
-def preview_conditions(frame: np.ndarray, conditions: list[dict]) -> list[bool]:
+def preview_conditions(frame: np.ndarray, conditions: list[dict], *, viewport=Viewport()) -> list[bool]:
     """Test unsaved Studio rules against pixels without loading or executing actions."""
-    return [item['passed'] for item in preview_condition_details(frame, conditions)]
+    return [item['passed'] for item in preview_condition_details(frame, conditions, viewport=viewport)]
 
 
-def preview_condition_details(frame: np.ndarray, conditions: list[dict]) -> list[dict]:
+def preview_condition_details(frame: np.ndarray, conditions: list[dict], *, viewport=Viewport()) -> list[dict]:
     """Return input-free rule results and measurements; never include OCR contents."""
     if not conditions:
         raise WorkflowError('Add at least one recognition condition to test')
@@ -156,8 +156,8 @@ def preview_condition_details(frame: np.ndarray, conditions: list[dict]) -> list
             frame.shape[2] != 3 or frame.dtype != np.uint8 or not frame.size):
         raise WorkflowError('Capture a valid color screenshot before testing conditions')
     for rule in conditions:
-        validate_condition(rule)
-    image = frame if frame.shape == (SIZE[1], SIZE[0], 3) else normalize(frame)
+        validate_condition(rule, viewport.size)
+    image = _prepare_frame(frame, viewport)
     cache: dict = {}
     results = []
     for rule in conditions:
@@ -167,10 +167,16 @@ def preview_condition_details(frame: np.ndarray, conditions: list[dict]) -> list
     return results
 
 
+def _prepare_frame(frame: np.ndarray, viewport: Viewport) -> np.ndarray:
+    if viewport.kind == 'windows':
+        return viewport.require_native(frame)
+    return frame if frame.shape == (SIZE[1], SIZE[0], 3) else normalize(frame)
+
+
 def _condition(frame: np.ndarray, condition: dict, ocr_cache: dict,
                observation: dict | None = None) -> float:
     kind = condition.get('type')
-    rect = condition.get('rect', [0, 0, *SIZE])
+    rect = condition.get('rect', [0, 0, frame.shape[1], frame.shape[0]])
     roi = _rect(frame, rect)
     if kind == 'color':
         expected = np.asarray(condition['bgr'], dtype=np.float32)
@@ -208,7 +214,7 @@ def _condition(frame: np.ndarray, condition: dict, ocr_cache: dict,
                 if found.strip() else 'OCR recognized no text')
     elif kind == 'pixel':
         x, y = map(int, condition['point'])
-        if not 0 <= x < SIZE[0] or not 0 <= y < SIZE[1]:
+        if not 0 <= x < frame.shape[1] or not 0 <= y < frame.shape[0]:
             raise WorkflowError('Pixel point is outside the normalized screen')
         expect = np.asarray(condition['bgr'], dtype=np.float32)
         difference = float(np.max(np.abs(frame[y, x].astype(float) - expect)))
@@ -234,6 +240,10 @@ def validate_recognition_manifest(manifest: dict) -> None:
     A missing template must never silently turn an image-matching state into a
     condition-only state, and NaN thresholds must never bypass image checks.
     """
+    try:
+        size = Viewport.from_manifest(manifest).size
+    except ValueError as exc:
+        raise WorkflowError(str(exc)) from exc
     states = manifest.get('states')
     actions = manifest.get('actions')
     if not isinstance(states, dict) or not isinstance(actions, dict):
@@ -261,8 +271,8 @@ def validate_recognition_manifest(manifest: dict) -> None:
                     any(type(v) is not int for v in search)):
                 raise WorkflowError(f'{prefix}: image search area needs four integer coordinates')
             sx1, sy1, sx2, sy2 = search
-            if not (0 <= sx1 < sx2 <= SIZE[0] and
-                    0 <= sy1 < sy2 <= SIZE[1]):
+            if not (0 <= sx1 < sx2 <= size[0] and
+                    0 <= sy1 < sy2 <= size[1]):
                 raise WorkflowError(f'{prefix}: image search area is outside the screen')
             if action.get('skip_template') or not probes:
                 raise WorkflowError(f'{prefix}: moving image search requires a saved template')
@@ -305,7 +315,7 @@ def validate_recognition_manifest(manifest: dict) -> None:
             raise WorkflowError(f'{prefix}: recognition conditions must be a list')
         for index, rule in enumerate(conditions, 1):
             try:
-                validate_condition(rule)
+                validate_condition(rule, size)
             except WorkflowError as exc:
                 raise WorkflowError(f'{prefix}, condition {index}: {exc}') from exc
         for index, probe in enumerate(probes, 1):
@@ -323,7 +333,7 @@ def validate_recognition_manifest(manifest: dict) -> None:
                 raise WorkflowError(
                     f'{description}: image region needs four integer coordinates')
             x1, y1, x2, y2 = rect
-            if not (0 <= x1 < x2 <= SIZE[0] and 0 <= y1 < y2 <= SIZE[1]):
+            if not (0 <= x1 < x2 <= size[0] and 0 <= y1 < y2 <= size[1]):
                 raise WorkflowError(
                     f'{description}: image region is outside the normalized screen')
         if action.get('skip_template'):
@@ -347,6 +357,7 @@ class OmniDetector:
         self.folder = Path(folder)
         self.manifest = json.loads((self.folder / 'manifest.json').read_text(encoding='utf-8'))
         validate_recognition_manifest(self.manifest)
+        self.viewport = Viewport.from_manifest(self.manifest)
         self.actions = self.manifest['actions']
         self.threshold = float(self.manifest.get('threshold', 0.82))
         # Check path containment before invoking either the legacy or mixed
@@ -406,8 +417,8 @@ class OmniDetector:
             return ScreenDetector._match(frame, anchor)
         x1,y1,x2,y2 = anchor.rect
         m = 8
-        crop = frame[max(0,y1-m):min(SIZE[1],y2+m),
-                     max(0,x1-m):min(SIZE[0],x2+m)]
+        crop = frame[max(0,y1-m):min(frame.shape[0],y2+m),
+                     max(0,x1-m):min(frame.shape[1],x2+m)]
         if crop.shape[0] < anchor.gray.shape[0] or crop.shape[1] < anchor.gray.shape[1]:
             return 0.0
         # TM_SQDIFF_NORMED fails for an all-black template because its
@@ -461,8 +472,10 @@ class OmniDetector:
             raise WorkflowError('Recognition requires a nonempty 8-bit color screenshot')
         # OmniRunner already normalized this screenshot. Preserve one resize
         # and one OCR cache for all states, also during read-only inspection.
-        image = (frame if frame.shape == (SIZE[1], SIZE[0], 3)
-                 else normalize(frame))
+        try:
+            image = _prepare_frame(frame, self.viewport)
+        except ValueError as exc:
+            raise WorkflowError(str(exc)) from exc
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         cache: dict = {}
         candidates: list[Match] = []
@@ -568,7 +581,8 @@ class OmniDetector:
         return winner, details
 
 
-def _target(point, device_size: tuple[int, int], crop_top: int = 0) -> tuple[int, int]:
+def _target(point, device_size: tuple[int, int], crop_top: int = 0,
+            size=SIZE) -> tuple[int, int]:
     if not isinstance(point, (list, tuple)) or len(point) != 2:
         raise WorkflowError('Action point must have two coordinates')
     if any(type(value) not in (int, float) or not math.isfinite(value)
@@ -578,12 +592,12 @@ def _target(point, device_size: tuple[int, int], crop_top: int = 0) -> tuple[int
     x, y = point
     # Preserve legacy right/bottom edge coordinates. Device mapping clamps
     # inclusive edges to valid pixels, including on cropped/rotated screens.
-    if not 0 <= x <= SIZE[0] or not 0 <= y <= SIZE[1]:
-        raise WorkflowError(f'Point {point} outside 540×960 normalized screen')
+    if not 0 <= x <= size[0] or not 0 <= y <= size[1]:
+        raise WorkflowError(f'Point {point} outside {size[0]}×{size[1]} normalized screen')
     if not 0 <= crop_top < h:
         raise WorkflowError('Invalid screenshot crop geometry')
-    return (max(0, min(w - 1, round(x * w / SIZE[0]))),
-            max(0, min(h - 1, crop_top + round(y * (h - crop_top) / SIZE[1]))))
+    return (max(0, min(w - 1, round(x * w / size[0]))),
+            max(0, min(h - 1, crop_top + round(y * (h - crop_top) / size[1]))))
 
 
 def resolve_action_chain(action: dict, region_count: int, trigger: int = 0) -> list[dict]:
@@ -605,7 +619,7 @@ def resolve_action_chain(action: dict, region_count: int, trigger: int = 0) -> l
     return list(gestures)
 
 
-def validate_action(action: dict) -> str:
+def validate_action(action: dict, viewport=Viewport()) -> str:
     """Fail closed on invalid action data before live or dry-run execution.
 
     Validate normalized targets without consulting a device or sending input.
@@ -614,6 +628,10 @@ def validate_action(action: dict) -> str:
     if not isinstance(action, dict):
         raise WorkflowError('Action step must be an object')
     kind = action.get('kind')
+    size = viewport.size
+    if viewport.kind == 'windows' and kind not in (
+            'tap', 'tap_match', 'double_tap', 'key', 'wait', 'count_run'):
+        raise WorkflowError(f'Action {kind!r} is not supported by the Windows backend yet')
     try:
         if kind == 'tap_match':
             # Center is supplied by a freshly recognized template, never a
@@ -621,21 +639,23 @@ def validate_action(action: dict) -> str:
             if set(action) != {'kind'}:
                 raise WorkflowError('Tap matched image does not accept fixed coordinates')
         elif kind in ('tap', 'double_tap'):
-            _target(action['point'], SIZE)
+            _target(action['point'], size)
         elif kind in ('hold', 'drag', 'swipe'):
-            _target(action.get('start', action.get('point')), SIZE)
-            _target(action.get('end', action.get('point')), SIZE)
+            _target(action.get('start', action.get('point')), size)
+            _target(action.get('end', action.get('point')), size)
             duration = action.get('duration_ms', 650)
             if type(duration) is not int or not 50 <= duration <= 10000:
                 raise WorkflowError('Gesture duration must be a whole number from 50–10000 ms')
         elif kind == 'key':
             code = action.get('code', 4)
-            if type(code) is not int or not 0 <= code <= 300:
-                raise WorkflowError('Invalid Android key event (integer 0–300 required)')
+            minimum, maximum = (1, 254) if viewport.kind == 'windows' else (0, 300)
+            if type(code) is not int or not minimum <= code <= maximum:
+                raise WorkflowError('Invalid Windows virtual key (1–254)' if viewport.kind == 'windows'
+                                    else 'Invalid Android key event (integer 0–300 required)')
         elif kind in ('text', 'field_text'):
             android_text_argument(action.get('text', ''))
             if kind == 'field_text':
-                _target(action['point'], SIZE)
+                _target(action['point'], size)
         elif kind == 'wait':
             seconds = action.get('seconds', 0)
             if type(seconds) not in (int, float) or not math.isfinite(seconds) or not 0 <= seconds <= 86400:
@@ -655,6 +675,7 @@ def validate_saved_action_chains(manifest: dict) -> None:
     Validate every legacy alternative, not just the trigger selected on the
     first screenshot. Keep per-step checks during execution for defense in depth.
     """
+    viewport = Viewport.from_manifest(manifest)
     for key, action in manifest['actions'].items():
         if action.get('passive'):
             continue
@@ -680,7 +701,7 @@ def validate_saved_action_chains(manifest: dict) -> None:
                 f'State {label!r}: actionable state needs at least one action')
         for index, step in enumerate(steps, 1):
             try:
-                kind = validate_action(step)
+                kind = validate_action(step, viewport)
                 if kind == 'tap_match' and (not action.get('search_rect') or
                                            action.get('skip_template') or
                                            not manifest['states'].get(key)):
@@ -700,6 +721,10 @@ class OmniRunner:
                  is_paused: Callable[[], bool] = lambda: False,
                  terminal_key: str | None = None, detector: OmniDetector | None = None):
         self.detector = detector if detector is not None else OmniDetector(folder)
+        self.viewport = Viewport.from_manifest(self.detector.manifest)
+        native = getattr_static(device, 'target_kind', None) == 'windows'
+        if (self.viewport.kind == 'windows') != native:
+            raise WorkflowError('Workflow viewport does not match selected target type')
         validate_saved_action_chains(self.detector.manifest)
         if terminal_key is not None and terminal_key not in self.detector.actions:
             raise WorkflowError('Completion state must exist in the saved workflow')
@@ -708,7 +733,7 @@ class OmniRunner:
         self.device = device
         self.package = package
         self.log, self.on_completed, self.on_image = log, completed, image
-        self.auto_relaunch = auto_relaunch
+        self.auto_relaunch = auto_relaunch and self.viewport.kind != 'windows'
         self.dry_run = dry_run
         self.can_act = can_act
         self.is_paused = is_paused
@@ -750,7 +775,7 @@ class OmniRunner:
 
     def _map_point(self, point) -> tuple[int, int]:
         """Map detector coordinates back through its screenshot viewport."""
-        return _target(point, self.device_size, self._capture_crop_top)
+        return _target(point, self.device_size, self._capture_crop_top, self.viewport.size)
 
     def _require_action_permission(self) -> None:
         if not self.can_act():
@@ -775,7 +800,7 @@ class OmniRunner:
         # Every step must retain session ownership, including waits, dry runs
         # and run counters that do not send Android commands.
         self._require_action_permission()
-        kind = validate_action(action)
+        kind = validate_action(action, self.viewport)
         if kind == 'wait':
             seconds = float(action.get('seconds', 0))
             if self.dry_run:
@@ -933,10 +958,11 @@ class OmniRunner:
                     raw.shape[2] != 3 or raw.dtype != np.uint8 or not raw.size):
                 raise ADBError('ADB screenshot was empty or unreadable')
             try:
-                frame = normalize(raw)
+                frame = (self.viewport.require_native(raw) if self.viewport.kind == 'windows'
+                         else normalize(raw))
             except (cv2.error, ValueError) as exc:
                 raise ADBError(f'ADB screenshot normalization failed: {exc}') from exc
-            if frame.shape != (SIZE[1], SIZE[0], 3) or frame.dtype != np.uint8:
+            if frame.shape != (self.viewport.size[1], self.viewport.size[0], 3) or frame.dtype != np.uint8:
                 raise ADBError('ADB screenshot normalization returned invalid pixels')
             capture_age = time.monotonic() - capture_started
             if capture_age > MAX_CAPTURE_AGE_SECONDS:
@@ -954,7 +980,7 @@ class OmniRunner:
         # geometry, and never continue an action chain across a rotation or
         # resolution change on the strength of stale state recognition.
         geometry = (raw.shape[1], raw.shape[0])
-        crop_top = capture_crop_top(*geometry)
+        crop_top = 0 if self.viewport.kind == 'windows' else capture_crop_top(*geometry)
         changed = (self._capture_geometry is not None and
                    (geometry != self._capture_geometry or
                     crop_top != self._capture_crop_top))
